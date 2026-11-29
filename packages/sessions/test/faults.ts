@@ -13,9 +13,8 @@
 // A request is what an attempt asks of Restate and awaits: a read of the
 // object's state, a commit's writes, a call. A session object's attempt runs
 // on the explicit recovery VM, whose store is in the addon: its reads and
-// writes never cross into JavaScript, so there is no store here to wrap
-// (`withStoreWrapper` is refused on the VM). They cross the VM's boundary
-// instead, and the process aborts there:
+// writes never cross into JavaScript, so there is no store here to wrap. They
+// cross the VM's boundary instead, and the process aborts there:
 //
 //   - before a request goes out: as the attempt's driver takes the VM's
 //     output (`takeOutput`), before it is written. A read, a commit's tail and
@@ -72,9 +71,8 @@ function abortAtRequests() {
 }
 
 /**
- * `services`, with what they need beside them (`served`: an agent's
- * companion, say), the process aborting at their session objects' requests
- * with ABORT_PER_MILLE or ABORT_AT.
+ * `services`, as `served` lists them, the process aborting at their session
+ * objects' requests with ABORT_PER_MILLE or ABORT_AT.
  */
 export const withFaults = (services: restate.ServeOptions['services']): restate.ServeOptions['services'] => {
   if (perMille > 0 || at > 0) abortAtRequests();

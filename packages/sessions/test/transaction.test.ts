@@ -3,8 +3,8 @@
 // makes. A crash is an attempt whose later writes and
 // sends are lost: what it stored before stays.
 import * as restate from '@restatedev/sessions';
-import { HEAD_KEY, open } from '@restatedev/sessions/internal';
-import { describe, expect, it } from 'vitest';
+import { database, HEAD_KEY, open } from '@restatedev/sessions/internal';
+import { describe, expect, it, vi } from 'vitest';
 import { memoryStore, sqlAttempt } from './support.ts';
 
 type Send = restate.GenericSend<Uint8Array>;
@@ -117,7 +117,7 @@ async function expectMadeOnce(map: Map<string, Uint8Array>, sent: Send[]) {
 }
 
 describe('the sends of a transaction', () => {
-  it('sends once the transaction commits, each with a key of the transaction', async () => {
+  it('[S-31] sends once the transaction commits, each with a key of the transaction', async () => {
     const o = object();
     const a = o.attempt();
     await a.end(() => transfer(a));
@@ -134,7 +134,7 @@ describe('the sends of a transaction', () => {
     expect(await b.end(() => b.db.values("SELECT name FROM sqlite_master WHERE name LIKE '_restate%'"))).toEqual([]);
   });
 
-  it('sends nothing for a transaction rolled back', async () => {
+  it('[S-31] sends nothing for a transaction rolled back', async () => {
     const o = object();
     const a = o.attempt();
     const failed = await a
@@ -171,7 +171,7 @@ describe('the sends of a transaction', () => {
     expect(await o.outbox()).toEqual([]);
   });
 
-  it('sends again, with the same keys, what a crash after the commit lost', async () => {
+  it('[S-32] sends again, with the same keys, what a crash after the commit lost', async () => {
     const o = object();
     const crashed = o.attempt({ crash: true });
     await expect(transfer(crashed)).rejects.toThrow('crashed'); // committed; the sends are lost
@@ -188,7 +188,7 @@ describe('the sends of a transaction', () => {
     expect(await balance(o)).toBe(1);
   });
 
-  it('makes the sends of a commit that a cancellation interrupted, as the handler ends with the CancelledError', async () => {
+  it('[S-32] makes the sends of a commit that a cancellation interrupted, as the handler ends with the CancelledError', async () => {
     const map = new Map<string, Uint8Array>();
     const sent: Send[] = [];
     await expect(cancelledCommit(map, sent, (e) => Promise.reject(e))).rejects.toBeInstanceOf(restate.CancelledError);
@@ -202,7 +202,7 @@ describe('the sends of a transaction', () => {
     await expectMadeOnce(map, sent);
   });
 
-  it('empties the outbox it sent again as it opens, before the handler ends', async () => {
+  it('[S-32] empties the outbox it sent again as it opens, before the handler ends', async () => {
     const o = object();
     const crashed = o.attempt({ crash: true });
     await expect(transfer(crashed)).rejects.toThrow('crashed');
@@ -285,7 +285,7 @@ describe('the sends of a transaction', () => {
     expect(sets.at(-1)).toBe(HEAD);
   });
 
-  it('empties the outbox as soon as the sends are made, before the handler ends', async () => {
+  it('[S-31] empties the outbox as soon as the sends are made, before the handler ends', async () => {
     const o = object();
     const a = o.attempt();
     // A suspension after the transaction: the attempt ends there, and its end stores nothing.
@@ -320,24 +320,81 @@ describe('the sends of a transaction', () => {
     expect(await o.outbox()).toEqual([]);
   });
 
-  it('counts a delay from the commit', async () => {
-    const o = object();
-    const a = o.attempt({ crash: true });
-    let committed = 0;
-    await expect(
-      a.end(async () => {
-        await a.db.transaction(async (tx) => {
+  it('[S-31][S-32] a send made again after a crash waits for what remains of its delay, counted from the body’s end: not from tx.send, nor from the commit', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000_000);
+      const map = new Map<string, Uint8Array>();
+      const fence = { closed: false };
+      let bodyEnded = false;
+      const crashed = sqlAttempt({
+        map,
+        fence,
+        send: () => {
+          fence.closed = true;
+          throw new Error('crashed');
+        },
+        // The commit's first write comes a second after the body ended.
+        onRequest: () => {
+          if (!bodyEnded) return;
+          bodyEnded = false;
+          vi.setSystemTime(Date.now() + 1_000);
+        },
+      });
+      await expect(
+        crashed.end(() =>
+          crashed.db.transaction(async (tx) => {
+            tx.send(store, 'a', { delay: { seconds: 10 } }).reserve('book');
+            // The body runs on after the send: its delay is not counted yet.
+            vi.setSystemTime(1_000_500);
+            await tx.execute('CREATE TABLE t (v INTEGER)');
+            bodyEnded = true;
+          }),
+        ),
+      ).rejects.toThrow('crashed');
+      // The premise: the commit came a second after the body's end.
+      expect(Date.now()).toBe(1_001_500);
+      vi.setSystemTime(1_004_500);
+      const sent: Send[] = [];
+      const next = sqlAttempt({ map, send: (s: Send) => void sent.push(s) });
+      await next.end(() => next.db.values('SELECT 1'));
+      // Due at the body's end (1 000 500) plus 10 s: 6 s from now.
+      expect(sent.map((s) => s.delay)).toEqual([6_000]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('[S-31] a send its commit makes carries its delay unchanged: counted from when the commit makes it, not from the body’s end', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(1_000_000);
+      const sent: Send[] = [];
+      let bodyEnded = false;
+      const a = sqlAttempt({
+        map: new Map(),
+        send: (s: Send) => void sent.push(s),
+        // The commit's first write comes a second after the body ended.
+        onRequest: () => {
+          if (!bodyEnded) return;
+          bodyEnded = false;
+          vi.setSystemTime(Date.now() + 1_000);
+        },
+      });
+      await a.end(() =>
+        a.db.transaction(async (tx) => {
+          await tx.execute('CREATE TABLE t (v INTEGER)');
           tx.send(store, 'a', { delay: { seconds: 10 } }).reserve('book');
-          // The body runs on after the send: its delay is not counted yet.
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          committed = Date.now();
-        });
-      }),
-    ).rejects.toThrow('crashed');
-    const next = o.attempt();
-    await next.end(() => next.db.values('SELECT 1'));
-    const [delay] = next.sent.map((s) => s.delay as number);
-    expect(delay).toBeGreaterThan(10_000 - (Date.now() - committed) - 5);
+          bodyEnded = true;
+        }),
+      );
+      // The premise: the commit, and its send, came a second after the body's end.
+      expect(Date.now()).toBeGreaterThanOrEqual(1_001_000);
+      // Restate counts a delay from when it gets the send: the body's end plus 10 s would be 9 000 here.
+      expect(sent.map((s) => s.delay)).toEqual([10_000]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps a send's delay and its own idempotency key", async () => {
@@ -351,7 +408,23 @@ describe('the sends of a transaction', () => {
     expect(a.sent.map((s) => [s.delay, s.idempotencyKey])).toEqual([[2000, 'mine']]);
   });
 
-  it('refuses a send after the body', async () => {
+  it('[S-32] refuses a send in a transaction of a database from database(), with a TerminalError', async () => {
+    const o = object();
+    const a = o.attempt();
+    const refused = await a
+      .end(() =>
+        database(a.db, 'other').transaction(async (tx) => {
+          await tx.execute('CREATE TABLE t (v INTEGER)');
+          tx.send(store, 'a').reserve('book');
+        }),
+      )
+      .catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(restate.TerminalError);
+    expect((refused as Error).message).toMatch(/exclusive handler's, in the object's own database/);
+    expect(a.sent).toEqual([]);
+  });
+
+  it('[S-32] refuses a send after the body', async () => {
     const o = object();
     const a = o.attempt();
     let late: restate.Transaction | undefined;

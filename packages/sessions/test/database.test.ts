@@ -704,8 +704,7 @@ async function crossings<T>(
   during: () => Promise<T>,
 ): Promise<{ result: T; calls: { entry: string; sql: string[] }[] }> {
   const { addon } = await import('../src/addon.ts');
-  const proto = (addon as unknown as { Database: { prototype: Record<string, (...a: unknown[]) => unknown> } }).Database
-    .prototype;
+  const proto = addon.Database.prototype as unknown as Record<string, (...a: unknown[]) => unknown>;
   const calls: { entry: string; sql: string[] }[] = [];
   const originals = new Map<string, (...a: unknown[]) => unknown>();
   for (const entry of ['queryColumns', 'queryColumnsAfter', 'begin', 'commit', 'rollback']) {

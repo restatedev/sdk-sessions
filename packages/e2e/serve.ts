@@ -1,7 +1,8 @@
-// Examples in one endpoint: every one, or the groups named on the command
-// line (ledger, shop, bank, agent, langgraph, claude, deepseek, opencode), such as
-// `node serve.ts ledger shop`; each agent with its companion (`withFaults` serves it).
-import * as restate from '@restatedev/restate-sdk';
+// The sessions of the crash test in one endpoint: every group, or the groups
+// named on the command line (ledger, shop, bank), such as
+// `node serve.ts ledger shop`, the process aborting at random state requests
+// (`withFaults`, of @restatedev/sessions/test/faults).
+import { sdk as restate } from '@restatedev/sessions/internal';
 import { withFaults } from '@restatedev/sessions/test/faults';
 
 type Services = restate.ServeOptions['services'];
@@ -16,16 +17,6 @@ const groups: Record<string, () => Promise<Services>> = {
     const { account, clock } = await import('@restatedev/sessions/test/bank');
     return [account, clock];
   },
-  agent: async () => {
-    const pi = await import('@restatedev/agents/test/pi');
-    // The service's log says which mode its pi agent runs in (PI_COMMITS=effects batches pi's commits).
-    console.error(`pi agent: commits '${pi.commits}'`);
-    return [pi.agent];
-  },
-  langgraph: async () => [(await import('@restatedev/agents/test/langgraph')).agent],
-  claude: async () => [(await import('@restatedev/agents/test/claude')).agent],
-  deepseek: async () => [(await import('@restatedev/agents/test/deepseek')).agent],
-  opencode: async () => [(await import('@restatedev/agents/test/opencode')).agent],
 };
 const names = process.argv.length > 2 ? process.argv.slice(2) : Object.keys(groups);
 const services = (

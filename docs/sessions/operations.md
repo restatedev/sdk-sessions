@@ -1,0 +1,95 @@
+# Operations
+
+This page is for running session objects in production: how to serve them, the environment variables a process reads,
+where a database's bytes live, and the limits to plan for.
+
+## Serving
+
+`restate.serve` serves session objects and the SDK's services, virtual objects and workflows alike, each once:
+
+<!-- from: packages/examples/docs/operations.ts#serve -->
+
+```ts
+// On PORT, 9080 by default. RESTATE_SERVE_ONLY=counter serves only the services it names.
+await restate.serve(counter, clock);
+```
+
+- `RESTATE_SERVE_ONLY=a,b` deploys one program in parts. A name it lists that the program does not serve throws.
+- `restate.connect({ services, name })` connects out to Restate Cloud instead of listening. `name` is the deployment
+  you register (`connect://name`), and the key is `RESTATE_CONNECT_KEY`. Use it rather than the SDK's own `connect`: it
+  honours `RESTATE_SERVE_ONLY` and refuses a `restate.remote` handle.
+- For another port or server, bind what `restate.served` lists to the SDK's endpoint:
+
+<!-- from: packages/examples/docs/operations-endpoint.ts#endpoint -->
+
+```ts
+const endpoint = restate.endpoint();
+for (const service of restate.served([counter])) endpoint.bind(service);
+await endpoint.listen(9081);
+```
+
+## When things go wrong
+
+- A session object needs a bidirectional stream. A fetch or Lambda endpoint refuses its invocations with a
+  `TerminalError`. An HTTP/1.1 handler serves one only when built with `{ bidirectional: true }`; otherwise the
+  invocation fails, and Restate pauses it.
+- A Restate whose service protocol is below V7 (before 1.8) gets an HTTP 415, and the handler never runs.
+- A size variable that is not a size, or an object store URL that names no store, fails every database open with
+  its message. The process keeps serving and the invocations are retried: check its log.
+- Session objects are routed only on endpoints built from the copy of `@restatedev/restate-sdk` that
+  `@restatedev/sessions` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
+  the handler with a terminal error that says so.
+
+## Environment variables
+
+| Variable                     | Default                             | What it does                                                                                     |
+| ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `PORT`                       | `9080`                              | The port of `restate.serve`.                                                                     |
+| `RESTATE_SERVE_ONLY`         | every service                       | The services to serve, by name, separated by commas.                                             |
+| `RESTATE_SESSIONS_HEARTBEAT` | `20000`                             | The heartbeat interval in milliseconds ([long work](long-work.md)), read when an attempt starts. |
+| `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                            |
+| `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.               |
+| `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                 |
+| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file. Unlike the others, an empty value is a path, not unset.                   |
+| `RESTATE_SQL_OBJECT_STORE`   | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                               |
+| `RESTATE_SQL_L0_BYTES`       | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                |
+
+Sizes are bytes, or a number with `KiB`, `MiB` or `GiB`. The `RESTATE_SQL_` variables are read once per process, at
+the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's inactivity timeout.
+
+## Where the data lives
+
+- A key's database is stored in the object's Restate state, under keys that start with `v22/`. The handlers have no
+  other state. Restate's UI hides these entries from the journal view.
+- A commit writes the pages it changed as an entry of a tail, then the head that points to it, and waits for Restate to
+  acknowledge the head's write. Now and then a commit folds the tail into a checkpoint, whose packs never change.
+- An invocation starts with only the database's head preloaded. On protocol V7, which Restate 1.8 negotiates, a read
+  that misses the page cache is recorded in the invocation's journal with its value; on V8 it is not. The journal also
+  keeps the entries of earlier attempts.
+- **The page cache** keeps, per process, the pages read and written and each database's state as of its last head.
+  An attempt reads the stored head and fetches from Restate only the ranges the cache lacks. The cache keys include the
+  database's random id, so one process can serve several Restate clusters.
+- **The object store.** With `RESTATE_SQL_OBJECT_STORE` set, a database whose checkpoint packs in Restate pass
+  `RESTATE_SQL_L0_BYTES` moves them to the store at a checkpoint; Restate keeps the head, the tail and the manifests.
+  Credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database has moved
+  packs, every process that serves it needs the same URL. Give each Restate cluster its own path: a database deletes
+  the packs under its directory that its head does not need.
+
+## Limits
+
+- Restate 1.8 or later; Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the package pins.
+- One writer per key: handlers run one at a time per key, and views beside them.
+- No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,
+  `restate.service` or `restate.workflow`, and call it. A session object refuses the SDK's `restate.handlers.*`, and
+  the `state` and `enableLazyState` options, when it is defined.
+- Each commit is one round trip to Restate. Group statements in a transaction.
+- A database holds up to 10 GiB, according to the storage (sdk-shared-core); a statement past it fails with "database
+  or disk is full" as an SQL error.
+
+## Exactly
+
+- [S-38](../semantics.md#how-an-attempt-ends): protocols below V7 are answered 415.
+- [S-9](../semantics.md#keep-alive): the heartbeat interval.
+- [S-6](../semantics.md#attempts): the preloaded head.
+- [A-1](../semantics.md#restate), [A-4](../semantics.md#restate), [A-10](../semantics.md#restate): one writer per key,
+  the inactivity timeout, the protocol and acknowledged writes.

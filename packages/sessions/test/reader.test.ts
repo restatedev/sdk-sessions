@@ -21,7 +21,7 @@ describe("a shared handler's ctx.db", () => {
     expect(await shared.end(() => shared.db.values('SELECT n FROM numbers'))).toEqual([[1]]);
   });
 
-  it('refuses a write, which no attempt would keep', async () => {
+  it('[S-5] refuses a write, which no attempt would keep', async () => {
     const { reader } = await object();
     const first = reader();
     await expect(first.end(() => first.db.execute('INSERT INTO numbers VALUES (99)'))).rejects.toThrow(/query_only/);

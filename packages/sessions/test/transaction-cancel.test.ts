@@ -232,9 +232,10 @@ describe('a transaction under a cancellation either committed or did nothing, an
       if ((statement === 'ok') !== stored.includes('after')) wrong('the statement said one thing, the rows another');
       const cancelled = [tx, statement, call].filter((o) => o === 'CancelledError').length;
       // The call is the handler's last await: a signal that comes after its
-      // answer has nothing left to fail.
+      // answer has nothing left to fail. One carried to it fails it before
+      // it is made, and Restate is never asked for its answer.
       const lastAsk = r.asks.lastIndexOf('call Callee/echo') + 1;
-      const owed = n <= lastAsk ? 1 : 0;
+      const owed = lastAsk === 0 || n <= lastAsk ? 1 : 0;
       if (cancelled !== owed) wrong(`${cancelled} CancelledError for one signal, ${owed} owed`);
       if (n > 200) throw new Error('the sweep did not end');
     }
@@ -246,7 +247,7 @@ describe('a transaction under a cancellation either committed or did nothing, an
     expect(table.map((t) => t.outstanding)).toEqual(expect.arrayContaining([...ACKS, 'call Callee/echo']));
   }, 120_000);
 
-  it('2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back', async () => {
+  it('[S-20][S-23] 2: the body awaits a call when the signal comes: the call is cancelled, and the transaction rolls back', async () => {
     const key = 'body1';
     const state = await seeded(store, 'seed', key);
     const r = restateSide(state, { idPerCall: true, hold: ['Slow/work'] });
@@ -263,7 +264,7 @@ describe('a transaction under a cancellation either committed or did nothing, an
     expect(r.cancels).toEqual([r.calls[0]!.id]);
   }, 30_000);
 
-  it('2b: the body catches the cancellation and goes on: the transaction commits, with its send', async () => {
+  it('[S-20] 2b: the body catches the cancellation and goes on: the transaction commits, with its send', async () => {
     const key = 'body2';
     const state = await seeded(store, 'seed', key);
     const r = restateSide(state, { idPerCall: true, hold: ['Slow/work'] });
@@ -281,7 +282,7 @@ describe('a transaction under a cancellation either committed or did nothing, an
     expect(r.cancels).toEqual([r.calls[0]!.id]);
   }, 30_000);
 
-  it('3: a carried cancellation refuses the transaction before it begins; the next one commits', async () => {
+  it('[S-19] 3: a carried cancellation refuses the transaction before it begins; the next one commits', async () => {
     const key = 'carried';
     const state = await seeded(store, 'seed', key);
     const r = await attempt('two', state, key, { cancelAtStart: true });
@@ -328,7 +329,7 @@ describe('a transaction under a cancellation either committed or did nothing, an
   // The commit's wait is the store's, in the addon: it fails with the
   // attempt's end, as an await of the driver's does (saga.test.ts, h), so a
   // handler tells a shutdown from an error of its own.
-  it("4b: the commit's wait fails with AttemptShutDown, as a call's await does", async () => {
+  it("[S-14][A-10] 4b: the commit's wait fails with AttemptShutDown, as a call's await does", async () => {
     await shutAtAck('shut2');
     expect(seen).toEqual([
       'AttemptShutDown: Restate shut the attempt down; a new attempt will run the handler from the start',
@@ -363,7 +364,7 @@ describe('a transaction under a cancellation either committed or did nothing, an
     }
   }, 30_000);
 
-  it('5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails', async () => {
+  it('[S-19] 5b: a body that throws, with the signal carried into it: refused before it begins, and nothing else fails', async () => {
     const key = 'throws2';
     const state = await seeded(store, 'seed', key);
     const r = await attempt('throws', state, key, { cancelAtStart: true });

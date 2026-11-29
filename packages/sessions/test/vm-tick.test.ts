@@ -7,8 +7,6 @@ import { openOnVm } from '../src/database.ts';
 import { frame, uint } from './wire.ts';
 import { drain, messages, REQUESTED_ACK, startedVm, TYPE } from './vm-support.ts';
 
-const nothing = { get: async () => undefined, set: () => {}, clear: () => {}, sync: async () => {} };
-
 /** Wait until `done`: the threadsafe function's calls arrive on the event loop, when they do. */
 async function until(done: () => boolean): Promise<void> {
   for (const start = Date.now(); !done();) {
@@ -25,7 +23,7 @@ describe('the tick the addon asks for', () => {
     const vm = startedVm('"in"');
     let asked = 0;
     vm.setScheduler(() => void asked++);
-    const db = await openOnVm('tick-commit', nothing, vm, {});
+    const db = await openOnVm('tick-commit', vm);
     await until(() => asked > 0);
     await settle();
     vm.takeOutput();

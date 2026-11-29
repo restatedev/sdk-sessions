@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { CancelledError, TerminalError } from '@restatedev/restate-sdk';
 import { serveSession } from '../src/handler.ts';
-import { commits, outcome, pause, restateSide, run, TYPE, type Made, type SideOptions } from './side.ts';
+import { commits, outcome, pause, restateSide, run, type Made, type SideOptions } from './side.ts';
 
 /** An order's row: how far the saga got, and, once it compensates, what it undoes. */
 interface Order {
@@ -177,13 +177,13 @@ describe('a saga in a session object', () => {
     expect(await stored(state, 'sc', 'o1')).toEqual({ status: 'compensated', undo: 'charge,reserve' });
   }, 30_000);
 
-  it('d (known limitation): a signal on the commit of `reserved` is carried to the charge call, which is issued, rejects, and is not cancelled', async () => {
+  it('d: a signal on the commit of `reserved` is carried to the charge call, which fails before it is issued', async () => {
     // The commit that records `reserved` is under way when the signal comes:
     // it lands, and the cancellation is carried to the next await, the
-    // `charge` call. That call is still issued — it is on the wire — and its
-    // result rejects with the cancellation at once, but no cancel command is
-    // sent for it, so the charge may run. The saga then compensates both
-    // steps, so a charge that did run is refunded.
+    // `charge` call. That call fails with it before it is made: no charge
+    // goes out, so there is none left running uncancelled. The saga then
+    // compensates both steps, as `reserved` says the charge may have run,
+    // and the refund of a charge that never ran does nothing.
     // On a fresh key the attempt's commits are the schema's, `started`'s and
     // `reserved`'s: the signal goes in with the third.
     const state = new Map<string, Uint8Array>();
@@ -191,18 +191,14 @@ describe('a saga in a session object', () => {
     await done;
     const sent = r.sent();
     expect(outcome(sent)).toMatchObject(CANCELLED);
-    // The premise: before the signal, three commits and the reserve call;
-    // the first command after it is the charge call.
+    // The premise: before the signal, three commits and the reserve call.
     expect(commits(sent.slice(0, r.signalledAt))).toBe(3);
-    const after = sent.slice(r.signalledAt).find((m) => m.type >= 0x0400 && m.type < 0x8000);
-    expect(after?.type).toBe(TYPE.call);
     expect(r.calls.map(target)).toEqual([
       'Inventory/reserve inv_test/reserve',
-      'Payments/charge inv_test/charge',
       'Payments/refund inv_test/undo-charge',
       'Inventory/release inv_test/undo-reserve',
     ]);
-    // The stray charge: no cancel command for it, nor for anything.
+    // Nothing in flight to cancel.
     expect(r.cancels).toEqual([]);
     expect(await stored(state, 'sd', 'o1')).toEqual({ status: 'compensated', undo: 'charge,reserve' });
   }, 30_000);
@@ -280,7 +276,7 @@ describe('a saga in a session object', () => {
     expect(await stored(state, 'sg', 'o1')).toEqual({ status: 'compensated', undo: 'reserve' });
   }, 30_000);
 
-  it('h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key', async () => {
+  it('[S-28][S-29] h: shut down while reserve is outstanding: no compensation, and the next attempt resumes with the same key', async () => {
     const state = new Map<string, Uint8Array>();
     caught.length = 0;
     const first = placing(state, 'sh', 'o1', { hold: ['Inventory/reserve'] });

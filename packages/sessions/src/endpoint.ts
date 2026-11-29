@@ -1,17 +1,17 @@
-// Every invocation of a session object runs on the explicit recovery VM
-// (`handler.ts`), whichever way its deployment is served.
+// Routes every invocation of a session object to the explicit recovery VM
+// (handler.ts), however the deployment is served.
 //
-// The SDK builds its own VM per invocation, and the dispatch that does it is
-// module-private: there is no supported seam. What every transport does share
-// is one class — `restate.endpoint()` returns a `NodeEndpoint`, and the tunnel
-// behind `connect` builds `new NodeEndpoint()` of its own — and the request
-// handler it hands out. So this wraps that class's four ways of producing one.
+// The SDK builds its VM per invocation in module-private code, so there is no
+// supported seam. Every Node transport shares one class: `restate.endpoint()`
+// returns a `NodeEndpoint`, and the tunnel behind `connect` builds one too.
+// This module patches the prototype of that class. `handler`, `http2Handler`
+// and `http1Handler` return a request handler that sends session objects to
+// the VM and everything else to the SDK handler, unchanged. `listen` builds
+// its server from the patched `http2Handler`. Requests routed to the VM are
+// verified here, because the SDK verifies signatures in the handler they skip.
 //
-// It is a patch on another package's prototype, which is worth naming plainly.
-// It touches four methods whose contract is "give me a request handler", and
-// the handler it returns is the SDK's own for everything but a session
-// object. The alternative it replaced was larger: reaching into five private
-// fields of the SDK's promise executor to drive its VM by hand.
+// The patch covers the copy of the SDK that this module imports (ESM). A
+// CommonJS copy of the SDK, or a second copy of this package, is not covered.
 import * as http2 from 'node:http2';
 import type { Http2ServerRequest, Http2ServerResponse } from 'node:http2';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -23,7 +23,7 @@ import { Identity, type VmHeader } from './vm.ts';
 /** Marks the prototype this package has already wrapped. */
 const PATCHED = Symbol.for('restate-sessions.endpoint-patched') as unknown as string;
 
-/** What this package needs of the SDK's endpoint, which its types do not say. */
+/** What this package needs of the SDK endpoint, which its types do not declare. */
 interface Endpoint {
   builder: {
     serviceDefinitions: Map<string, object>;
@@ -45,10 +45,7 @@ function sessionsOf(endpoint: Endpoint): Map<string, { name: string }> {
   return bound;
 }
 
-/**
- * What an endpoint with session objects cannot also have. Each would need a
- * second way of running an attempt, and there is none any more.
- */
+/** Refuse endpoint options that the VM cannot serve beside session objects. */
 function refuseWhatTheVmCannotServe(endpoint: Endpoint, sessions: Map<string, unknown>): void {
   if (sessions.size === 0) return;
   if (endpoint.builder.journalValueCodecProvider !== undefined) {
@@ -78,11 +75,8 @@ function streamOf(request: Http2ServerRequest, response: Http2ServerResponse): S
 }
 
 /**
- * The path of `url` and the route it names, as the SDK reads it: the last
- * three fragments. Nothing if it names no invocation, or is no path at all —
- * `//` is a URL with an empty host, which `URL` refuses. Restate sends none
- * of those, but anything that reaches the port can, and this runs in the
- * request listener, where a throw is an `uncaughtException`.
+ * The path and route of `url` (its last three segments), or `undefined`. Never
+ * throws: a throw in the request listener is an `uncaughtException`.
  */
 function parse(url: string): { path: string; service: string; handler: string } | undefined {
   let path;
@@ -98,17 +92,7 @@ function parse(url: string): { path: string; service: string; handler: string } 
   return service === '' || handler === '' ? undefined : { path, service, handler };
 }
 
-/** The route of an invocation's path, as the SDK reads it. */
-export function invokeRoute(url: string): { service: string; handler: string } | undefined {
-  const route = parse(url);
-  return route === undefined ? undefined : { service: route.service, handler: route.handler };
-}
-
-/**
- * `sdk`, with a session object's invocations run on the VM instead. A request
- * that is not one — discovery, the health check, a library's journaled objects
- * — is the SDK's, unchanged.
- */
+/** `sdk`, with session object invocations run on the VM instead. */
 function routing(
   endpoint: Endpoint,
   sdk: (request: never, response: never) => void,
@@ -116,10 +100,7 @@ function routing(
 ): (request: Http2ServerRequest | IncomingMessage, response: Http2ServerResponse | ServerResponse) => void {
   const sessions = sessionsOf(endpoint);
   refuseWhatTheVmCannotServe(endpoint, sessions);
-  // The SDK verifies a request's signature in the handler this routes ahead
-  // of, so an invocation that goes to the VM is verified here instead. Every
-  // `connect` has keys: its key carries the signing key, and the SDK refuses
-  // one that does not.
+  // A `connect` endpoint always has keys: the SDK refuses a connect key without the signing key.
   const identity = endpoint.builder.keySet.length > 0 ? new Identity(endpoint.builder.keySet) : undefined;
   return (request, response) => {
     const route = sessions.size === 0 ? undefined : parse(request.url ?? '');
@@ -129,22 +110,18 @@ function routing(
       return;
     }
     const { path } = route;
-    // `null` is a verified request, as the addon answers `None` with: a
-    // deployment without keys verifies nothing, and stands for the same.
+    // `null` means verified (the addon answers `None`). Without keys, nothing is verified.
     const unsigned = identity === undefined ? null : identity.verify(path, headersOf(request.headers));
     if (unsigned !== null) {
-      // What the SDK answers, and the handler never runs.
+      // The same answer as the SDK.
       (response as Http2ServerResponse).writeHead(401, { 'content-type': 'text/plain' });
       response.end('Unauthorized');
       return;
     }
-    // After the signature check, so that an unsigned request learns nothing
-    // about what is bound here: the SDK answers one 401 for anything.
+    // After the signature check, so that an unsigned request learns nothing about what is bound here.
     if (!servedHere(request.headers)) {
-      // A session object on a Restate too old for the VM. Handing it to the
-      // SDK would run it on a VM that replays, which such a handler cannot
-      // use; it would be refused there for the wrong reason, naming endpoint
-      // types to someone whose endpoint is fine. Say which it is.
+      // A Restate too old for the VM. The SDK would refuse the handler with a
+      // misleading message about endpoint types, so say what is wrong.
       const type = request.headers['content-type'];
       const spoken = /\.invocation\.(v\d+)/.exec((Array.isArray(type) ? type[0] : type) ?? '')?.[1] ?? 'none';
       (response as Http2ServerResponse).writeHead(415, { 'content-type': 'text/plain' });
@@ -165,12 +142,7 @@ function routing(
   };
 }
 
-/**
- * Wrap the SDK's endpoint class, once per process, so that every request
- * handler it hands out routes a session object's invocations to the VM.
- * Called by {@link sessionObject}: the package declares `sideEffects: false`,
- * so this cannot be the work of an import.
- */
+/** Patch once per process. Called by {@link sessionObject}, as the package has `sideEffects: false`. */
 export function patchEndpoint(): void {
   const prototype = Object.getPrototypeOf(restate.endpoint()) as Record<string, unknown>;
   if (prototype[PATCHED] === true) return;
@@ -184,8 +156,7 @@ export function patchEndpoint(): void {
     );
   }
 
-  // The SDK's own defaults: HTTP/2 is bidirectional unless told otherwise,
-  // HTTP/1.1 only when asked.
+  // The SDK defaults: HTTP/2 is bidirectional unless told otherwise, HTTP/1.1 only when asked.
   const wrap = (
     method: 'handler' | 'http2Handler' | 'http1Handler',
     mode: (set: boolean | undefined, request: { httpVersionMajor?: number }) => boolean,
@@ -196,14 +167,12 @@ export function patchEndpoint(): void {
       return routing(this, sdk, (request) => mode(options?.bidirectional, request)) as never;
     };
   };
-  // `handler` dispatches per request, so the rule is the one for that
-  // request's protocol; a handler built for one protocol knows it already.
+  // `handler` serves both protocols, so it decides per request.
   wrap('handler', (set, request) => ((request.httpVersionMajor ?? 2) >= 2 ? set !== false : set === true));
   wrap('http2Handler', (set) => set !== false);
   wrap('http1Handler', (set) => set === true);
 
-  // `listen` builds its server from the module's own handler, not from
-  // `http2Handler`, so wrapping it is building the server here.
+  // The SDK `listen` builds its server from a module-private handler, not from `http2Handler`.
   prototype.listen = function (this: Endpoint, port?: number): Promise<number> {
     const chosen = port ?? Number(process.env.PORT ?? 9080);
     const server = http2.createServer(this.http2Handler() as never);

@@ -68,11 +68,11 @@ async function suspendedOn(options: SideOptions = {}) {
 describe('an attempt shut down while a call is outstanding', () => {
   // The suspension names the cancel signal while no cancellation has come, so
   // that cancelling a suspended invocation starts its next attempt.
-  it('suspends on the cancel signal too, while no cancellation has come', async () => {
+  it('[S-11][S-24][A-6] suspends on the cancel signal too, while no cancellation has come', async () => {
     expect((await suspendedOn()).signals).toContain(CANCEL_SIGNAL);
   }, 30_000);
 
-  it('suspends on the call alone once a cancellation came: waiting on it would resume at once', async () => {
+  it('[S-11][S-24][A-6] suspends on the call alone once a cancellation came: waiting on it would resume at once', async () => {
     expect((await suspendedOn({ cancelAtStart: true })).signals).not.toContain(CANCEL_SIGNAL);
   }, 30_000);
 });

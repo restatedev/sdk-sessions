@@ -1,8 +1,8 @@
-// The examples against a real Restate server, through crashes: the services
+// The sessions against a real Restate server, through crashes: the services
 // abort at random state requests, and the server is killed twice, while
-// clients place, pay and expire orders, move money between accounts (a key
-// each, some transfers cancelled), read views of all of them, and prompt
-// agents. The ledger and the shop run in two processes behind one deployment,
+// clients place, pay and expire orders, move money in the ledger and between
+// accounts (a key each, some transfers cancelled), and read views of all of
+// them. The ledger and the shop run in two processes behind one deployment,
 // and the bank in two more behind another (ABORT_PER_MILLE, default 15): a
 // proxy hands each connection Restate opens to the next of its processes, and
 // cuts them every few seconds, so a key's invocations move between two warm
@@ -10,27 +10,15 @@
 // has processes of its own because a process dies at its share of every
 // invocation's requests: the bank's many keys, retried, would kill the shop's
 // processes so often that a write of the warehouse, the key every order of a
-// SKU goes through, could not finish. Each kind of agent runs in its own: the pi, LangGraph and DeepSeek Harness agents
-// (AGENT_ABORT_PER_MILLE, default 3: a pi or DeepSeek Harness prompt makes
-// some hundreds of state requests), the Claude agents (the same), and the
-// OpenCode agents (OPENCODE_ABORT_PER_MILLE, default AGENT_ABORT_PER_MILLE;
-// Node 24, as OpenCode needs).
-// The agents get the same prompts. Each request is resent until answered,
-// some twice. Some of the OpenCode agents' prompts are killed instead
-// (Restate's kill of their invocation): at a random moment, once their
-// transfer call shows in the conversation, or once the ledger answered it. A
-// killed turn is closed (by the next prompt), never finished, and its money
-// moves at most once.
+// SKU goes through, could not finish. Each request is resent until answered,
+// some twice.
 //
-// The agents' models are the scripted tellers (@restatedev/agents/test/fakes/fakes.ts, and for
-// OpenCode ./opencode-teller.ts), which need no API key: "move 5 from 1 to 2" makes a transfer.
-//
-// Checks: the warehouses' books balance and agree with every order; every
-// transfer between accounts is on both of its keys or on neither, and the
-// money adds up; every view read along the way saw a committed state (books
-// that balance, order statuses that only move forward, a slow view's two
-// reads alike); and every agent prompt moved money exactly once, a killed one
-// at most once, each transfer made by the turn of its prompt.
+// Checks: the warehouses' books balance and agree with every order; the
+// ledger's books balance, with each of its transfers made once, however often
+// it was sent; every transfer between accounts is on both of its keys or on
+// neither, and the money adds up; and every view read along the way saw a
+// committed state (books that balance, order statuses that only move forward,
+// a slow view's two reads alike).
 //
 // Every random choice comes from one seed, printed at the start: ABORT_SEED=n
 // runs with the same abort points (counted in each process's state requests)
@@ -58,9 +46,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import type { ChildProcess } from 'node:child_process';
 import type { Socket } from 'node:net';
-import type { Messages } from '@restatedev/agents';
 import type { Move, Statement } from '@restatedev/sessions/test/bank';
-import type { Audit } from '@restatedev/sessions/test/ledger';
+import type { Audit, Transfer } from '@restatedev/sessions/test/ledger';
 import type { Order, Reservation } from '@restatedev/sessions/test/shop';
 import { seeded, seedFromEnv } from '@restatedev/sessions/test/random';
 import { RESTATE_SERVER as SERVER } from './restate-server.ts';
@@ -69,12 +56,10 @@ import { assertNoneSuspendedOnCancellationAlone } from './suspensions.ts';
 const INGRESS = 'http://127.0.0.1:8080';
 const ADMIN = 'http://127.0.0.1:9070';
 const PER_MILLE = Number(process.env.ABORT_PER_MILLE ?? 15);
-const AGENT_PER_MILLE = Number(process.env.AGENT_ABORT_PER_MILLE ?? 3);
-const OPENCODE_PER_MILLE = Number(process.env.OPENCODE_ABORT_PER_MILLE ?? AGENT_PER_MILLE);
 /**
  * A service process: its name, the groups of serve.ts it serves, its port
- * and abort rate; the port of the proxy in front of it, if any; its
- * environment beyond the run's; and modules it imports beyond the fakes.
+ * and abort rate; the port of the proxy in front of it, if any; and its
+ * environment beyond the run's.
  */
 interface Process {
   name: string;
@@ -83,7 +68,6 @@ interface Process {
   perMille: number;
   behind?: number;
   env?: Record<string, string>;
-  imports?: string[];
 }
 const SHOP_PROXY = 9182;
 const BANK_PROXY = 9190;
@@ -96,39 +80,13 @@ const pair = (name: string, groups: string[], ports: [number, number], proxy: nu
 const PROCESSES: Process[] = [
   ...pair('shop', ['ledger', 'shop'], [9180, 9181], SHOP_PROXY),
   ...pair('bank', ['bank'], [9184, 9185], BANK_PROXY),
-  { name: 'agent', groups: ['agent'], port: 9183, perMille: AGENT_PER_MILLE },
-  { name: 'langgraph', groups: ['langgraph'], port: 9186, perMille: AGENT_PER_MILLE },
-  // Late in a conversation, a Claude attempt reads enough of it that at the
-  // shop's rate it rarely survived to its end: its retries, 10 s apart at
-  // most, ran into the next abort for minutes (a livelock the client's 300 s
-  // then failed). At the agents' rate, an attempt survives five times as often.
-  { name: 'claude', groups: ['claude'], port: 9187, perMille: AGENT_PER_MILLE },
-  { name: 'deepseek', groups: ['deepseek'], port: 9188, perMille: AGENT_PER_MILLE },
-  // OpenCode's model is a plugin's: its process swaps the module that boots
-  // OpenCode for one that gives every boot the teller.
-  {
-    name: 'opencode',
-    groups: ['opencode'],
-    port: 9189,
-    perMille: OPENCODE_PER_MILLE,
-    env: { MODEL: 'scripted/scripted' },
-    imports: [fileURLToPath(new URL('opencode-teller.ts', import.meta.url))],
-  },
 ];
-// The agents: the pi one, the LangGraph one, the Claude one, the DeepSeek
-// Harness one and the OpenCode one, with the same prompts.
-const AGENTS = ['Agent', 'GraphAgent', 'ClaudeAgent', 'DeepSeekAgent', 'OpenCodeAgent'];
-// The agents some of whose prompts are killed, and which: one of each three,
-// never one sent twice nor the audit. Each kill is checked in their conversation.
-const KILLED = new Set(['OpenCodeAgent']);
-const killedPrompt = (name: string, p: number) => KILLED.has(name) && p % 3 === 2;
-const FAKES = fileURLToPath(import.meta.resolve('@restatedev/agents/test/fakes/fakes'));
 const EXPIRY_MS = 1500;
 const SKUS = ['apple', 'pear', 'plum'];
 const STOCK = 20;
 const ORDERS = Number(process.env.CRASH_ORDERS ?? 60); // per round
-const SESSIONS = 4;
-const PROMPTS = 8;
+// The ledger: transfers between its accounts, each by an id of its own.
+const LEDGER_TRANSFERS = 160;
 const ACCOUNTS = 8;
 const OPENING = 1000;
 // The bank: an Account object per key, and transfers between them.
@@ -200,7 +158,7 @@ const listening = (port: number) =>
  * faults.ts) is a SIGKILL; any other exit is a failure, such as a port taken
  * at startup, restarted after a pause, and ending the run if it repeats.
  */
-function supervise({ name, groups, port, env, imports = [] }: Process, perMille: number): Supervised {
+function supervise({ name, groups, port, env }: Process, perMille: number): Supervised {
   let failures = 0;
   // The process's own random numbers, from the run's seed and its place in
   // PROCESSES: the order in which processes restart changes nothing it draws.
@@ -210,30 +168,20 @@ function supervise({ name, groups, port, env, imports = [] }: Process, perMille:
   const run = (first = false) => {
     // Each start of each process its own seed, from the run's.
     const seed = Math.floor(random() * 2 ** 32);
-    return spawn(
-      process.execPath,
-      [
-        ...[FAKES, ...imports].flatMap((module) => ['--import', module]),
-        fileURLToPath(new URL('serve.ts', import.meta.url)),
-        ...groups,
-      ],
-      {
-        env: {
-          ...process.env,
-          // pi's model: the teller (the others' are faked by name).
-          ...(name === 'agent' ? { MODEL: 'teller/teller' } : {}),
-          PORT: String(port),
-          ABORT_PER_MILLE: String(perMille),
-          ABORT_SEED: String(seed),
-          ...(first && perMille > 0 ? { ABORT_AT: String(20 + Math.floor(random() * 180)) } : {}),
-          ...(SOAK_MS > 0 ? { ABORT_AFTER_MS: String(SOAK_MIN_LIFE_MS) } : {}),
-          SHOP_EXPIRY_MS: String(EXPIRY_MS),
-          RESTATE_SQL_CACHE_FILE: join(dir, `${name}.cache`),
-          ...env,
-        },
-        stdio: ['ignore', 'ignore', log(`${name}.log`)],
+    return spawn(process.execPath, [fileURLToPath(new URL('serve.ts', import.meta.url)), ...groups], {
+      env: {
+        ...process.env,
+        PORT: String(port),
+        ABORT_PER_MILLE: String(perMille),
+        ABORT_SEED: String(seed),
+        ...(first && perMille > 0 ? { ABORT_AT: String(20 + Math.floor(random() * 180)) } : {}),
+        ...(SOAK_MS > 0 ? { ABORT_AFTER_MS: String(SOAK_MIN_LIFE_MS) } : {}),
+        SHOP_EXPIRY_MS: String(EXPIRY_MS),
+        RESTATE_SQL_CACHE_FILE: join(dir, `${name}.cache`),
+        ...env,
       },
-    );
+      stdio: ['ignore', 'ignore', log(`${name}.log`)],
+    });
   };
   const restart = () => {
     if (state.stopped) return;
@@ -488,7 +436,7 @@ for (const port of new Set(PROCESSES.map((p) => p.behind ?? p.port))) {
 await call('Ledger/bank/init', [ACCOUNTS, OPENING]);
 
 let progress = 0;
-const total = ORDERS * 2 + MOVES + AGENTS.length * SESSIONS * (PROMPTS + 1);
+const total = ORDERS * 2 + MOVES + LEDGER_TRANSFERS;
 const step = () => {
   if (++progress % 25 !== 0) return;
   // A soak runs as many rounds as its minutes last: `total` is one round's.
@@ -640,7 +588,7 @@ const views = (async () => {
       const out = reservations
         .filter(([, , state]) => state === 'held' || state === 'sold')
         .reduce((sum, [, qty]) => sum + qty, 0);
-      assert.equal(available + out, restocked, `${sku}, read ${n}: available ${available}, out ${out}`);
+      assert.equal(available + out, restocked, `[S-6] ${sku}, read ${n}: available ${available}, out ${out}`);
       viewReads.reports++;
     }
     for (let k = 0; k < 6; k++) {
@@ -658,7 +606,7 @@ const views = (async () => {
       // A view that waits between its reads, while the key commits.
       const key = accountKey(n % BANK_ACCOUNTS);
       const [first, second] = await call<[Statement, Statement]>(`Account/${key}/slowStatement`, 1500);
-      assert.deepEqual(second, first, `${key}: a view's two reads`);
+      assert.deepEqual(second, first, `[S-6] ${key}: a view's two reads`);
       assert.equal(
         first.balance,
         OPENING - amountOf(first.debits) + amountOf(first.credits),
@@ -669,113 +617,29 @@ const views = (async () => {
   }
 })();
 
-// Agents: transfers, then an audit, per session of each agent.
-/** Session `s`'s prompt `p`: a transfer. */
-function promptText(s: number, p: number) {
-  const from = (s + p) % ACCOUNTS;
-  const to = (s + 3 * p + 1) % ACCOUNTS;
-  return `Please move ${1 + p} from ${from} to ${to === from ? (to + 1) % ACCOUNTS : to}`;
-}
-/**
- * When a prompt is killed: after a random while; once its transfer call shows
- * in the conversation (stored before it runs); or once the ledger answered
- * it (the money moved, the turn not yet answered).
- */
-const HOW = ['at random', 'after its call', 'after the ledger'] as const;
-/** A killed prompt: its invocation, how it was killed, and whether the kill found it running or answered. */
-interface Kill {
-  name: string;
-  s: number;
-  p: number;
-  invocation: string;
-  how: (typeof HOW)[number];
-  outcome: 'killed' | 'answered';
-  /** Whether the conversation had its model's last reply ("Done: …") once it was killed. */
-  repliedAtKill: boolean;
-}
-const killed: Kill[] = [];
-/**
- * Send session `s`'s prompt `p` and kill its invocation (HOW); then wait
- * until Restate completed it, killed or, if the kill came too late, answered.
- */
-async function killPrompt(name: string, s: number, p: number, random: () => number): Promise<Kill> {
-  const text = promptText(s, p);
-  const how = HOW[(2 * s + Math.floor(p / 3)) % HOW.length]!;
-  const { invocationId: invocation } = await call<{ invocationId: string }>(`${name}/s${s}/chat/send`, text, {
-    'idempotency-key': `s${s}-p${p}`,
-  });
-  const completion = async () => {
-    const rows = await query<{ status: string; result: string | null; failure: string | null }>(
-      `SELECT status, completion_result AS result, completion_failure AS failure FROM sys_invocation WHERE id = '${invocation}'`,
-    );
-    return rows === null ? null : (rows[0] ?? 'gone'); // null: the server is away
-  };
-  /** Whether the moment to kill came. */
-  const due = async () => {
-    if (how === 'after its call') {
-      const { messages } = await call<Messages>(`${name}/s${s}/messages`, { limit: 6 });
-      const at = messages.findLastIndex((m) => m.role === 'user' && (m.parts[0] as { text: string }).text === text);
-      const parts = at < 0 ? [] : messages.slice(at + 1).flatMap((m) => m.parts);
-      return parts.some((part) => part.type === 'tool' && part.name === 'transfer');
+// The ledger: transfers between its accounts, once each, by their ids. Each
+// send has an idempotency key; some are sent again with it (the same
+// invocation, and answer), and some again under another key (a new
+// invocation, which the transfer id makes a no-op, answering with the
+// transfer as applied).
+const ledgerTransfer = (n: number): Transfer => {
+  const from = n % ACCOUNTS;
+  const to = (from + 1 + ((n * 3) % (ACCOUNTS - 1))) % ACCOUNTS;
+  return { id: `l${n}`, from, to, amount: 1 + (n % 9) };
+};
+const ledgerWork = pool(
+  8,
+  Array.from({ length: LEDGER_TRANSFERS }, (_, n) => async () => {
+    const t = ledgerTransfer(n);
+    const keys = [
+      `ledger ${n}`,
+      ...(n % 3 === 0 ? [`ledger ${n}`] : []),
+      ...(n % 4 === 1 ? [`ledger ${n} again`] : []),
+    ];
+    for (const key of keys) {
+      const applied = await call<Transfer>('Ledger/bank/transfer', t, { 'idempotency-key': key });
+      assert.deepEqual(applied, t, `${t.id} under ${key}`);
     }
-    const rows = await query<{ status: string }>(
-      `SELECT status FROM sys_invocation WHERE invoked_by_id = '${invocation}' AND target_service_name = 'Ledger'`,
-    );
-    return rows?.some((r) => r.status === 'completed') ?? false;
-  };
-  if (how === 'at random') await sleep(Math.floor(random() * 1500));
-  else {
-    // Until it is due, or the prompt was answered first.
-    for (const deadline = Date.now() + 120_000; Date.now() < deadline; await sleep(50)) {
-      if (await due()) break;
-      const now = await completion();
-      if (now !== null && (now === 'gone' || now.status === 'completed')) break;
-    }
-  }
-  for (;;) {
-    const r = await fetch(`${ADMIN}/invocations/${invocation}/kill`, { method: 'PATCH' }).catch(() => null);
-    if (r && r.status < 500) break;
-    await sleep(100);
-  }
-  for (;;) {
-    const now = await completion();
-    if (now === 'gone') throw new Error(`${name}/s${s} ${invocation}: gone before its idempotency key expired`);
-    if (now?.status === 'completed') {
-      const { messages } = await call<Messages>(`${name}/s${s}/messages`, { limit: 6 });
-      const at = messages.findLastIndex((m) => m.role === 'user' && (m.parts[0] as { text: string }).text === text);
-      const repliedAtKill =
-        at >= 0 &&
-        messages.slice(at + 1).some((m) => m.parts.some((x) => x.type === 'text' && x.text.startsWith('Done:')));
-      if (now.result === 'success') return { name, s, p, invocation, how, outcome: 'answered', repliedAtKill };
-      assert.match(now.failure ?? '', /killed/, `${name}/s${s} ${invocation}: failed, not killed`);
-      return { name, s, p, invocation, how, outcome: 'killed', repliedAtKill };
-    }
-    await sleep(100);
-  }
-}
-const sessions = AGENTS.flatMap((name) => Array.from({ length: SESSIONS }, (_, s) => [name, s] as const));
-const agents = pool(
-  sessions.length,
-  sessions.map(([name, s]) => async () => {
-    // The session's own random numbers, for its kills.
-    const random = seeded(SEED + 1000 + AGENTS.indexOf(name) * SESSIONS + s);
-    for (let p = 0; p < PROMPTS; p++) {
-      const id = `s${s}-p${p}`;
-      const text = promptText(s, p);
-      if (killedPrompt(name, p)) {
-        killed.push(await killPrompt(name, s, p, random));
-        step();
-        continue;
-      }
-      // Sent again, by its idempotency key: the same invocation, and answer.
-      for (let n = 0; n < (p % 3 === 0 ? 2 : 1); n++) {
-        const answer = await call<string>(`${name}/s${s}/chat`, text, { 'idempotency-key': id });
-        assert.match(answer, /^Done: moved/, `${name} ${id}: ${answer}`);
-      }
-      step();
-    }
-    const answer = await call<string>(`${name}/s${s}/chat`, 'audit the books', { 'idempotency-key': `s${s}-audit` });
-    assert.match(answer, /"inconsistent":0/, answer);
     step();
   }),
 );
@@ -803,130 +667,13 @@ const kills = (async () => {
     await killServer(`after ${Math.round((at - soakUntil + SOAK_MS) / 60_000)} minutes`);
   }
 })();
-await Promise.all([work, agents, kills]);
+await Promise.all([work, ledgerWork, kills]);
 working.abort();
 await views;
 clearInterval(sampling);
 const starts = services.map((s) => s.starts);
 await Promise.all(services.map((s) => s.stop()));
 services = PROCESSES.map((p) => supervise(p, 0));
-
-// Each agent's conversation has each prompt once, in order, however often
-// its attempts crashed and its messages were sent again; a killed prompt's
-// turn, only if it started.
-const ledgerIds = Map.groupBy(await call<string[]>('Ledger/bank/transfers'), (id) =>
-  id.split('/').slice(0, 2).join('/'),
-);
-/** How many killed prompts moved no money: each other prompt moved it once. */
-let unmoved = 0;
-/**
- * Killed turns that hold their model's last reply: copied as it streamed,
- * before the kill landed ahead of the answer. Still closed unanswered.
- */
-const repliedThenKilled: string[] = [];
-/** Killed prompts whose turn was answered before the kill landed: the invocations. */
-const answeredThenKilled: string[] = [];
-/**
- * The answer of `session`'s turn whose prompt is message `promptId`: the
- * summary view has each turn as its prompt and its answer, under their ids.
- */
-async function answerOf(session: string, promptId: number): Promise<string | undefined> {
-  const summary: Messages['messages'] = [];
-  for (let page: Messages | undefined; !page || page.more;) {
-    page = await call<Messages>(`${session}/messages`, { view: 'summary', limit: 20, before: summary[0]?.id });
-    summary.unshift(...page.messages);
-  }
-  const at = summary.findIndex((m) => m.id === promptId);
-  const next = at < 0 ? undefined : summary[at + 1];
-  return next?.role === 'assistant' ? next.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).at(-1) : undefined;
-}
-for (const [name, s] of sessions) {
-  // A page at a time, from the latest back.
-  const said: Messages['messages'] = [];
-  for (let page: Messages | undefined; !page || page.more;) {
-    page = await call<Messages>(`${name}/s${s}/messages`, { limit: 20, before: said[0]?.id });
-    said.unshift(...page.messages);
-  }
-  // Its turns: each prompt, and the messages that answer it.
-  const turns: { text: string; said: Messages['messages'] }[] = [];
-  for (const m of said) {
-    if (m.role === 'user') turns.push({ text: (m.parts[0] as { text: string }).text, said: [m] });
-    else turns.at(-1)?.said.push(m);
-  }
-  const asked = turns.map((t) => t.text);
-  const killedHere = new Map(
-    killed.filter((k) => k.name === name && k.s === s).map((k) => [promptText(s, k.p), k] as const),
-  );
-  assert.deepEqual(
-    asked,
-    [...Array.from({ length: PROMPTS }, (_, p) => promptText(s, p)), 'audit the books'].filter(
-      (text) => asked.includes(text) || killedHere.get(text)?.outcome !== 'killed',
-    ),
-    `${name}/s${s}`,
-  );
-  if (!KILLED.has(name)) continue;
-  // Each transfer of the ledger was made by a call of one turn (by its id,
-  // or the id it retries): one per prompt answered, at most one per prompt
-  // killed, whose turn ended unanswered (or answered, if the kill landed
-  // after its answer committed: then one).
-  const session = `${name}/s${s}`;
-  const made = new Map(turns.map((t) => [t, 0]));
-  for (const id of ledgerIds.get(session) ?? []) {
-    const callId = id.slice(session.length + 1);
-    const turn = turns.find((t) =>
-      t.said.some((m) =>
-        m.parts.some(
-          (part) =>
-            part.type === 'tool' &&
-            part.name === 'transfer' &&
-            (part.id === callId || (part.input as { retryOf?: string }).retryOf === callId),
-        ),
-      ),
-    );
-    if (!turn) {
-      // Which invocation made it, and for which prompt: the ledger's input.
-      const [maker] =
-        (await query<{ by: string; prompt: string }>(
-          `SELECT l.invoked_by_id AS by, a.idempotency_key AS prompt FROM sys_invocation l JOIN sys_invocation a ON a.id = l.invoked_by_id WHERE l.target_service_name = 'Ledger' AND l.idempotency_key LIKE '%:${callId}'`,
-        )) ?? [];
-      assert.fail(
-        `${session}: transfer ${id} is no turn's, made by ${maker ? `${maker.by} (${maker.prompt})` : 'an invocation not found'}; ` +
-          `killed: ${JSON.stringify([...killedHere.values()])}; the conversation: ${JSON.stringify(said)}`,
-      );
-    }
-    made.set(turn, made.get(turn)! + 1);
-  }
-  for (const [turn, n] of made) {
-    const kill = killedHere.get(turn.text);
-    const texts = turn.said
-      .flatMap((m) => (m.role === 'assistant' ? m.parts : []))
-      .flatMap((part) => (part.type === 'text' ? [part.text] : []));
-    const evidence = `${session} "${turn.text}"${kill ? ` (${kill.invocation} killed ${kill.how})` : ''}: ${n} transfers, ${JSON.stringify(turn.said)}`;
-    if (kill?.outcome === 'killed') {
-      assert.ok(n <= 1, `moved more than once: ${evidence}`);
-      if (!texts.some((t) => t.startsWith('Ended: '))) {
-        // A kill that lands after the turn's answer committed, before its
-        // invocation completed: Restate says killed, but the turn is
-        // answered, and stays so (nothing closes an answered turn). Its
-        // answer, as the summary view has it, is its final reply.
-        const answer = await answerOf(session, turn.said[0]!.id);
-        assert.match(answer ?? '', /^Done: moved/, `a killed turn not closed: ${evidence}`);
-        assert.equal(n, 1, `answered, but moved ${n}: ${evidence}`);
-        answeredThenKilled.push(kill.invocation);
-        continue;
-      }
-      // Closed, not answered: its last word is the closing note, after
-      // whatever its own invocation's model said.
-      assert.match(texts.at(-1) ?? '', /^Ended: /, `a killed turn not closed: ${evidence}`);
-      if (texts.some((t) => t.startsWith('Done:'))) {
-        repliedThenKilled.push(`${kill.invocation}${kill.repliedAtKill ? '' : ', copied after the kill'}`);
-      }
-      if (n === 0) unmoved++;
-    } else if (turn.text === 'audit the books') assert.equal(n, 0, evidence);
-    else assert.equal(n, 1, evidence);
-  }
-  for (const text of killedHere.keys()) if (!asked.includes(text)) unmoved++; // killed before its turn started
-}
 
 // Unpaid orders expire.
 const allOrders = Array.from({ length: rounds * ORDERS }, (_, n) => order(n));
@@ -946,7 +693,7 @@ for (const sku of SKUS) {
   }>(`Warehouse/${sku}/report`);
   assert.equal(restocked, STOCK * rounds, sku);
   const sold = reservations.filter(([, , state]) => state === 'sold').reduce((sum, [, qty]) => sum + qty, 0);
-  assert.equal(available + sold, restocked, `${sku}: available ${available}, sold ${sold}`);
+  assert.equal(available + sold, restocked, `[S-4, A-1] ${sku}: available ${available}, sold ${sold}`);
   const mine = allOrders.filter((o) => o.sku === sku);
   assert.equal(reservations.length, mine.length, `${sku}: one reservation per order`);
   for (const [id, qty, state] of reservations) {
@@ -960,16 +707,20 @@ for (const [id, answer] of paid) {
   if (answer === 'paid') assert.equal(statuses.get(id)?.status, 'paid', `${id} was paid`);
 }
 
+// The ledger: each transfer once, however often it was sent, and its books balance.
 const audit = await call<Audit>('Ledger/bank/audit');
-// Exactly one per prompt, but the killed prompts that moved none.
-const transfers = AGENTS.length * SESSIONS * PROMPTS - unmoved;
-if (audit.transfers !== transfers) {
-  // Which sessions moved money more often than they were asked to.
-  for (const [session, made] of ledgerIds) {
-    if (made.length !== PROMPTS) console.error(`${session}: ${made.length} transfers: ${made.join(', ')}`);
-  }
-}
-assert.deepEqual(audit, { accounts: ACCOUNTS, total: ACCOUNTS * OPENING, transfers, inconsistent: 0 });
+assert.deepEqual(audit, {
+  accounts: ACCOUNTS,
+  total: ACCOUNTS * OPENING,
+  transfers: LEDGER_TRANSFERS,
+  inconsistent: 0,
+});
+const ledgerIds = await call<string[]>('Ledger/bank/transfers');
+assert.deepEqual(
+  ledgerIds.toSorted(),
+  Array.from({ length: LEDGER_TRANSFERS }, (_, n) => ledgerTransfer(n).id).toSorted(),
+  '[A-9] the ledger has each transfer once',
+);
 
 // The bank: once the credits in flight arrive, every transfer is on both of
 // its keys or neither, and the money adds up.
@@ -991,9 +742,13 @@ for (const [key, { balance, debits: out, credits: into }] of statements) {
   for (const t of into) credits.set(t.id, `${t.peer}>${key}:${t.amount}`);
   money += balance;
 }
-assert.equal(money, BANK_ACCOUNTS * OPENING, 'the bank neither made nor lost money');
+assert.equal(money, BANK_ACCOUNTS * OPENING, '[S-2, A-10] the bank neither made nor lost money');
 const sorted = (m: Map<string, string>) => [...m].toSorted(([a], [b]) => a.localeCompare(b));
-assert.deepEqual(sorted(credits), sorted(debits), 'each transfer on both keys or neither');
+assert.deepEqual(
+  sorted(credits),
+  sorted(debits),
+  '[S-7, S-30, S-31, S-32, A-9, A-10, A-11] each transfer on both keys or neither',
+);
 for (let n = 0; n < rounds * MOVES; n++) {
   const m = move(n);
   const answer = moved.get(m.id);
@@ -1006,8 +761,8 @@ const bankCounts = Map.groupBy(moved.values(), (a) => a);
 console.error(`bank: ${[...bankCounts].map(([a, n]) => `${n.length} ${a}`).join(', ')}`);
 
 // Retried attempts reached the invocations their first attempt started: one
-// reserve and one ledger transfer per order and prompt, though attempts of
-// Orders/place and Agent/chat ran many times.
+// reserve per order, though attempts of Orders/place ran many times; and one
+// ledger transfer per idempotency key the clients sent.
 const invocations = async (service: string, handler: string): Promise<number> => {
   const rows = await query<{ n: number }>(
     `SELECT count(*) AS n FROM sys_invocation WHERE target_service_name = '${service}' AND target_handler_name = '${handler}'`,
@@ -1015,40 +770,13 @@ const invocations = async (service: string, handler: string): Promise<number> =>
   assert.ok(rows, 'the admin API answers');
   return rows[0]!.n;
 };
-assert.equal(await invocations('Warehouse', 'reserve'), rounds * ORDERS, 'reserve invocations');
-// A killed prompt's invocation called the ledger at most once, its turn never
-// again under the next prompt's: one call per prompt, and per killed one that moved money.
-const ledgerCalls = await query<{ by: string; n: number }>(
-  `SELECT invoked_by_id AS by, count(*) AS n FROM sys_invocation WHERE target_service_name = 'Ledger' AND target_handler_name = 'transfer' GROUP BY invoked_by_id`,
-);
-assert.ok(ledgerCalls, 'the admin API answers');
-for (const { invocation, name, s, p } of killed) {
-  const n = ledgerCalls.find((r) => r.by === invocation)?.n ?? 0;
-  assert.ok(n <= 1, `${name}/s${s} p${p}: the killed ${invocation} made ${n} ledger transfers`);
-}
-const killedCalls = ledgerCalls.filter((r) => killed.some((k) => k.outcome === 'killed' && k.invocation === r.by));
-assert.equal(
-  await invocations('Ledger', 'transfer'),
-  AGENTS.length * SESSIONS * PROMPTS - killed.filter((k) => k.outcome === 'killed').length + killedCalls.length,
-  'transfer invocations',
-);
+assert.equal(await invocations('Warehouse', 'reserve'), rounds * ORDERS, '[S-28, S-29, A-9] reserve invocations');
+const ledgerKeys = Array.from({ length: LEDGER_TRANSFERS }, (_, n) => (n % 4 === 1 ? 2 : 1)).reduce((a, b) => a + b, 0);
+assert.equal(await invocations('Ledger', 'transfer'), ledgerKeys, '[A-9] transfer invocations');
 
 console.error(`rounds: ${rounds}; orders: ${JSON.stringify(counts)}`);
 console.error(`views read: ${JSON.stringify(viewReads)}`);
 console.error(`cancellations found their transfer: ${JSON.stringify(cancelledWhile)}`);
-const killedBy = Map.groupBy(killed, (k) => `${k.name} ${k.outcome} ${k.how}`);
-console.error(
-  `prompts killed: ${[...killedBy].map(([what, ks]) => `${ks.length} ${what}`).join(', ')}; ` +
-    `${killedCalls.length} of the killed had called the ledger, ${unmoved} moved no money, ` +
-    `${repliedThenKilled.length} held their model's reply (${repliedThenKilled.join(', ')}), ` +
-    `${answeredThenKilled.length} were answered before the kill landed (${answeredThenKilled.join(', ')})`,
-);
-for (const name of KILLED) {
-  assert.ok(
-    killed.some((k) => k.name === name && k.outcome === 'killed'),
-    `no kill of ${name} found its prompt running`,
-  );
-}
 for (const { names, served } of proxies)
   console.error(`${names.join(' and ')} served ${served.join(' and ')} connections`);
 console.error(`memory, most (MiB): ${memory()}`);
@@ -1061,21 +789,7 @@ console.error(`ledger: ${JSON.stringify(audit)}`);
 PROCESSES.forEach((p, i) => console.error(`${p.name} process started ${starts[i]} times`));
 PROCESSES.forEach((p, i) => assert.ok(p.perMille === 0 || (starts[i] ?? 0) > 1, `no abort happened in ${p.name}`));
 
-// The pi agent's service says, in its own log, which mode it ran in (serve.ts): the one the run asked for. Every
-// start of the process logs it, so each is checked.
-{
-  const mode = process.env.PI_COMMITS === 'effects' ? 'effects' : 'each';
-  const said = readFileSync(join(dir, 'agent.log'), 'utf8')
-    .split('\n')
-    .filter((l) => l.startsWith('pi agent:'));
-  assert.ok(said.length > 0, "the pi agent's service did not say which mode it runs in");
-  assert.ok(
-    said.every((l) => l === `pi agent: commits '${mode}'`),
-    `the pi agent's services ran in ${said.join(', ')}`,
-  );
-  console.error(`pi agent: commits '${mode}' (${said.length} starts)`);
-}
-// Whatever the turns and transfers waited for, none was suspended on its cancel signal alone.
+// Whatever the transfers and orders waited for, none was suspended on its cancel signal alone.
 console.error(`suspensions: ${await assertNoneSuspendedOnCancellationAlone(ADMIN)}`);
 await Promise.all(services.map((s) => s.stop()));
 proxies.forEach((p) => p.close());

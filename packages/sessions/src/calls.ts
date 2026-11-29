@@ -1,9 +1,9 @@
 // oxlint-disable eslint/no-underscore-dangle -- the SDK's names, in its definitions
 
-// Calls and sends from a session object's handler: `ctx.rpc` and `ctx.send`,
-// and a transaction's `tx.send`. A target is a definition (with its key for
-// an object or a workflow), or a literal naming it, for one known only at run
-// time. Options go with the target: a client's methods take only their input.
+// Calls and sends from a session object handler: `ctx.rpc`, `ctx.send` and
+// `tx.send`. A target is a definition (with its key for an object or a
+// workflow), or a literal for a target known only at run time. Options go with
+// the target: client methods take only their input.
 import type * as restate from '@restatedev/restate-sdk';
 import { serde, TerminalError } from '@restatedev/restate-sdk';
 import type {
@@ -15,22 +15,21 @@ import type {
   WorkflowDefinition,
 } from '@restatedev/restate-sdk-core';
 
-/** The options of a call, which apply to every call its client makes. */
+/** Options of a call. They apply to every call its client makes. */
 export interface CallOptions {
   /**
-   * A key that is the same on every attempt, so that a new attempt gets the
-   * first call's result. Without one, every attempt makes the call again,
-   * including the one that resumes a suspension: a call that may wait long
-   * wants a key. Restate scopes it to the target handler: two calls of the
-   * same handler through one keyed client are one invocation, so make a
-   * client per call when that is not what you mean.
+   * A key that is the same on every attempt, so that a retry gets the result
+   * of the first call. Without one, every attempt makes the call again,
+   * including the one that resumes after a suspension, so a call that may
+   * wait long needs a key. Restate scopes it to the target handler: two calls
+   * of the same handler through one keyed client are one invocation. Make a
+   * client per call if that is not what you want.
    */
   idempotencyKey?: string;
-  /** Headers of the call. */
   headers?: Record<string, string>;
 }
 
-/** The options of a send. */
+/** Options of a send. */
 export interface SendOptions extends CallOptions {
   /** How long after the send (for `tx.send`, after the commit) the target runs. */
   delay?: Duration | number;
@@ -46,20 +45,19 @@ export interface Target {
   inputSerde?: Serde<unknown>;
 }
 
-/** A definition the clients take: a service, a virtual object or a workflow, as `restate` makes them. */
+/** A service, virtual object or workflow definition. */
 type Definition = { name: string };
 
-/** Marks a {@link remote}: {@link served} refuses one, since nothing here implements it. */
+/** Marks a {@link remote} handle, which {@link served} refuses. */
 const REMOTE = Symbol.for('restate-sessions.remote');
 
-/** Whether `service` is a {@link remote} handle rather than something to serve. */
 export const isRemote = (service: object): boolean => REMOTE in service;
 
-/** A handle of `kind`, carrying what the clients read of a definition: its name and its kind. */
+/** A handle with what the clients read of a definition: its name and kind. */
 const handle = (kind: 'service' | 'object' | 'workflow', name: string) => ({
   name,
-  // The kind, by both conventions: `_kind` for the clients here, the key
-  // itself for @restatedev/agents' tools (`'object' in target`).
+  // Both conventions: `_kind` for the clients here, and the key itself for
+  // code that tests the kind with `'object' in target`.
   [kind]: {},
   _kind: kind,
   [REMOTE]: true,
@@ -67,20 +65,18 @@ const handle = (kind: 'service' | 'object' | 'workflow', name: string) => ({
 
 /**
  * A handle on something another deployment serves, named and typed but not
- * implemented here: `ctx.rpc`, `ctx.send` and the agents' tools take it as
- * they take a definition, and the call goes out through Restate.
- *
- * Type it with the definition it names, imported for its type alone, so that
- * nothing of the other deployment is imported at run time:
+ * implemented here. `ctx.rpc` and `ctx.send` take it like a definition.
+ * Type it with a type-only import of the definition, so nothing of the other
+ * deployment is imported at run time:
  *
  *   import type { workspace as impl } from '../coders/services/workspace.ts';
  *
  *   export const workspace = remote.object<typeof impl>('workspace');
  *   await ctx.rpc(workspace, key).clone(issue);   // typed as the real one
  *
- * The name is checked against the definition's, so a typo is a type error.
- * Serving a handle is one too, at run time: {@link served} refuses it, rather
- * than registering a service with no handlers over the real one.
+ * The name is checked against the definition, so a typo is a type error.
+ * {@link served} refuses a handle at run time, instead of registering a
+ * service with no handlers over the real one.
  */
 export const remote = {
   service: <D extends Definition>(name: D['name']): D => handle('service', name) as unknown as D,
@@ -88,8 +84,7 @@ export const remote = {
   workflow: <D extends Definition>(name: D['name']): D => handle('workflow', name) as unknown as D,
 };
 
-// The handlers of a definition, of whichever kind: each kind's type only
-// infers from its own definitions, and is `unknown` for the others.
+// The handlers of a definition of any kind: each type infers only from its own kind, else `unknown`.
 type OfObject<D> = D extends VirtualObjectDefinition<string, infer M> ? M : unknown;
 type OfService<D> = D extends ServiceDefinition<string, infer M> ? M : unknown;
 type OfWorkflow<D> = D extends WorkflowDefinition<string, infer M> ? M : unknown;
@@ -112,10 +107,10 @@ export type SendClient<D> = {
 
 /**
  * Calls: `ctx.rpc(service)` or `ctx.rpc(object, key)` for a typed client, with
- * the options of its calls last; or `ctx.rpc({ service, key, handler, input })`
- * for a target known only at run time. A typed client of an object or a
- * workflow needs its key, and one of a service has none: it fails at once
- * otherwise. A literal target names no kind: its `key` is the caller's to give.
+ * call options last; or `ctx.rpc({ service, key, handler, input })` for a
+ * target known only at run time. A typed client of an object or workflow
+ * needs a key, and one of a service takes none; otherwise it throws. A
+ * literal target names no kind, so the caller decides whether to give `key`.
  */
 export interface Rpc {
   <D extends Definition>(target: D, options?: CallOptions): Client<D>;
@@ -123,21 +118,21 @@ export interface Rpc {
   <O = unknown>(call: Target & CallOptions & { outputSerde?: Serde<O> }): Promise<O>;
 }
 
-/** Sends, as {@link Rpc}'s calls: each returns at once, with nothing. */
+/** Sends, shaped like {@link Rpc}. Each returns immediately, with nothing. */
 export interface Send {
   <D extends Definition>(target: D, options?: SendOptions): SendClient<D>;
   <D extends Definition>(target: D, key: string, options?: SendOptions): SendClient<D>;
   (send: Target & SendOptions): void;
 }
 
-/** What a definition holds at run time, beside its name. */
+/** What a definition holds at run time. */
 type Defined = {
   name: string;
   _kind?: 'service' | 'object' | 'workflow';
   _handlers?: Record<string, HandlerDescriptor>;
 };
 
-/** The target, key and options of a typed client's arguments. */
+/** The target, key and options from the arguments of a typed client. */
 function clientOf(args: unknown[]): { def: Defined; key: string | undefined; options: SendOptions } {
   const [def, second, third] = args as [Defined, unknown, unknown];
   const key = typeof second === 'string' ? second : undefined;
@@ -152,11 +147,10 @@ function clientOf(args: unknown[]): { def: Defined; key: string | undefined; opt
   return { def, key, options };
 }
 
-/** Whether `value` is a literal target rather than a definition. */
 const isLiteral = (value: unknown): value is Target =>
   typeof (value as Target).handler === 'string' && typeof (value as Target).service === 'string';
 
-/** A client whose methods make `call` of each one, with its input. */
+/** A client whose methods each run `call` with their input. */
 function proxy(call: (method: string, input: unknown) => unknown): never {
   return new Proxy(
     {},
@@ -168,13 +162,13 @@ function proxy(call: (method: string, input: unknown) => unknown): never {
   ) as never;
 }
 
-/** `ctx.rpc` over the SDK context `ctx`. */
-export function rpcOf(ctx: Pick<restate.Context, 'genericCall'>): Rpc {
+/** `ctx.rpc` over `call`. */
+export function rpcOf(call: (call: restate.GenericCall<unknown, unknown>) => Promise<unknown>): Rpc {
   return (...args: unknown[]) => {
     if (isLiteral(args[0])) {
       const { service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers } = args[0] as Target &
         CallOptions & { outputSerde?: Serde<unknown> };
-      return ctx.genericCall({
+      return call({
         service,
         method: handler,
         key,
@@ -187,7 +181,7 @@ export function rpcOf(ctx: Pick<restate.Context, 'genericCall'>): Rpc {
     }
     const { def, key, options } = clientOf(args);
     return proxy((method, input) =>
-      ctx.genericCall({
+      call({
         service: def.name,
         method,
         key,
@@ -201,7 +195,7 @@ export function rpcOf(ctx: Pick<restate.Context, 'genericCall'>): Rpc {
   };
 }
 
-/** A send over `send`: `ctx.send` makes each at once, `tx.send` records it for its commit. */
+/** A send over `send`: `ctx.send` sends immediately, `tx.send` records it for the commit. */
 export function sendOf(send: (send: restate.GenericSend<unknown>) => void): Send {
   return ((...args: unknown[]) => {
     if (isLiteral(args[0])) {

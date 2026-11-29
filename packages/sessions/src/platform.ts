@@ -1,10 +1,8 @@
-// The platforms @restatedev/sessions ships its addon for, each a package of its
-// own (npm/<platform>, `@restatedev/sessions-<platform>`) that @restatedev/sessions
-// depends on optionally: a package manager installs the one of its machine
-// alone (by the `os`, `cpu` and `libc` of each). The CI builds them
-// (.github/workflows/packages.yml); `pnpm build` builds this machine's.
+// The platforms the addon ships for. Each is an optional dependency package
+// (npm/<platform>, `@restatedev/sessions-<platform>`), and a package manager
+// installs only the one matching `os`, `cpu` and `libc`. CI builds them
+// (.github/workflows/packages.yml); `pnpm build` builds the one for this machine.
 
-/** The platforms built, as their packages name them. */
 export const PLATFORMS = ['linux-x64-gnu', 'linux-arm64-gnu', 'darwin-arm64'] as const;
 
 /** This machine's platform, as a package of the addon would name it. */

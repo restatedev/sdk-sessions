@@ -7,6 +7,8 @@ state, so there is no database server to run, and you still get what
 Restate gives any virtual object: one writer per key, retries, and durable
 calls to other services.
 
+The documentation, from getting started to operations, starts at [`docs/README.md`](../../docs/README.md).
+
 Session handlers don't use Restate's journal replay. When an attempt fails,
 Restate runs the handler again from the start (the SDK calls this _explicit
 recovery_), and the handler continues from whatever it has committed to its
@@ -17,9 +19,9 @@ It runs on a released Restate server and the published SDK, version 1.18.2,
 which it pins ([why](#concurrent-awaits)). See
 [the requirements](../../README.md#requirements).
 
-A session object needs a Restate that speaks **service protocol v7 or later**
-— 1.5 and up. Its VM accepts no less, and an invocation that negotiates an
-older protocol is refused with a 415 that says so. Journaled services and
+A session object needs a Restate that speaks **service protocol v7 or later**.
+Its VM accepts no less, and an invocation that negotiates an older protocol
+is refused with a 415 that says so. Journaled services and
 virtual objects are unaffected: they are the SDK's, at any version it
 supports.
 
@@ -42,6 +44,10 @@ const ledger = restate.sessionObject({
 });
 ```
 
+What a handler and a view do, rule by rule, what the tests show of it and
+what it assumes of Restate is specified in
+[`docs/semantics.md`](../../docs/semantics.md).
+
 ## Defining a session object
 
 `@restatedev/sessions` re-exports `@restatedev/restate-sdk`, so session objects
@@ -59,15 +65,15 @@ A name is either a handler or a view, not both. Each one is a function, or
 `ctx` is inferred. `description`, `options` and `metadata` work as on any
 virtual object, but for the state options: a session object starts an
 invocation with only its database's head preloaded, and hides the
-database's state operations in Restate's UI.
+database's state operations in Restate's UI. Passing `state` or
+`enableLazyState` in `options` throws an `Error` when the object is defined.
 
 SDK handlers (`restate.handlers.*`) aren't accepted. Journaled work belongs
 in a regular `restate.object`, `restate.service` or `restate.workflow`, which
 your session object can call.
 
 `restate.serve(...services)` serves them, session objects and the SDK's
-alike, on `PORT` (9080 by default), with what they need beside them (such
-as the companion each @restatedev/agents agent brings with it).
+alike, on `PORT` (9080 by default).
 `restate.connect` does the same for Restate Cloud, where the program
 connects out rather than being called in:
 
@@ -77,9 +83,8 @@ restate.connect({ services: [notes, orders], name: 'notes-v1' });
 
 `name` is the deployment you register (`connect://notes-v1`), and the key
 is `RESTATE_CONNECT_KEY`. It returns at once, with the SDK's `Connection`;
-`await restate.connect(…).ready` waits for the first handshake. Use this one, not the SDK's own `connect`: the
-SDK's binds only the services you list, leaving out what they need beside
-them, so an agent would run without its companion.
+`await restate.connect(…).ready` waits for the first handshake. Use this one, not the SDK's own `connect`: it
+refuses a remote handle and honours `RESTATE_SERVE_ONLY`, as `serve` does.
 
 `restate.remote` is a handle on something another program serves: named and
 typed here, implemented there. Type it with the definition it names,
@@ -97,13 +102,12 @@ Wrong input, an unknown handler and a misspelt name are each a type error.
 `serve` refuses a handle, since a service with no handlers would register
 over the real one.
 
-`RESTATE_SERVE_ONLY=a,b` serves only the services it names, each with what
-it needs: one program, deployed in parts. For anything else (another port,
-an HTTP/1.1 server), the SDK's `restate.endpoint()` is there as ever: bind
-it what `restate.served([...services])` lists, the services with what they
-need. A session object needs a bidirectional stream, so an HTTP/1.1 handler
-serves one only when built with `{ bidirectional: true }`
-([not supported](#not-supported)).
+`RESTATE_SERVE_ONLY=a,b` serves only the services it names: one program,
+deployed in parts. For anything else (another port, an HTTP/1.1 server), the
+SDK's `restate.endpoint()` is there as ever: bind it what
+`restate.served([...services])` lists. A session object needs a
+bidirectional stream, so an HTTP/1.1 handler serves one only when built with
+`{ bidirectional: true }` ([not supported](#not-supported)).
 
 ### The contexts
 
@@ -119,6 +123,8 @@ interface SessionContext {
   readonly send: Send;
   readonly cancel: Cancel; // cancel an invocation, by its id
   working<T>(fn: () => T | Promise<T>): Promise<T>; // keep the attempt alive while fn runs
+  stoppable<T>(fn: (signal: AbortSignal) => T | Promise<T>): Promise<T>; // the same, with a stop signal
+  suspendable<T>(fn: () => T | Promise<T>): Promise<T>; // the scopes around fn stop keeping the attempt alive
 }
 
 interface ViewContext {
@@ -143,17 +149,75 @@ one answers, so a wait of hours or days holds no process. An attempt that
 waits for nothing starts again at once.
 
 Work of the handler's own that may take longer than that, such as a model's
-request, runs in `ctx.working`. While it runs, the attempt sends Restate a
-heartbeat every 20 seconds, whatever else it waits for:
+request, runs in `ctx.working` or `ctx.stoppable`. While it runs, the
+attempt sends Restate a heartbeat whenever it has been silent for 20 seconds
+(`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds), whatever else it waits for.
+The two differ in how the work stops:
+
+- `ctx.working(fn)` only keeps the attempt alive. `fn` gets no signal and
+  runs to its end; a cancellation of the invocation reaches the handler at
+  its next `ctx.db` call or `ctx.rpc`.
+- `ctx.stoppable(fn)` does the same, and hands `fn` a stop signal. It aborts
+  once: with the `CancelledError` when Restate cancels the invocation, or
+  with the error that ended the attempt when the attempt ends first (a scope
+  opened after either gets it aborted already). After a cancellation, the
+  attempt's end is signalled by `ctx.request.attemptCompletedSignal`. Work
+  that takes a signal, as a
+  model's request does, belongs here: it stops at once, rather than run on
+  for an invocation that is cancelled or an attempt that can store nothing.
 
 ```ts
-const reply = await ctx.working(() => model.generate(prompt));
+// Work that takes no signal runs to its end.
+const summary = await ctx.working(() => summarize(document));
+
+// A model's request that takes one is aborted at a cancellation.
+const response = await ctx.stoppable((signal) =>
+  fetch('https://api.openai.com/v1/responses', { method: 'POST', headers, body, signal }),
+);
 ```
 
-Keep long waits on Restate (a call, a signal) out of it, or the attempt
-holds its process for as long as they take. Work cut off outside it is done
-again by the next attempt, which runs from the start. The database's own
-calls keep the attempt alive by themselves.
+Keep long waits on Restate (a call, a signal) out of both, or the attempt
+holds its process for as long as they take. Work cut off outside them is
+done again by the next attempt, which runs from the start. The database's
+own calls keep the attempt alive by themselves.
+
+A wait on Restate inside such a scope goes in `ctx.suspendable(fn)`: while
+`fn` runs, the `ctx.working` and `ctx.stoppable` scopes it is called inside,
+however deep, do not keep the attempt alive, and when it settles they do
+again. That is for work that is kept alive as a whole but waits on Restate
+for part of it, such as a framework's tool that calls another service: the
+tool's own work is kept alive, and its wait on the call is not.
+
+```ts
+await ctx.stoppable(async (signal) => {
+  // Work of its own: kept alive, and stopped by the signal.
+  const order = await draftOrder(prompt, { signal });
+  // Only a wait on Restate: the invocation may suspend on it.
+  return ctx.suspendable(() => ctx.rpc(shop, 'main', { idempotencyKey: ctx.request.id }).place(order));
+});
+```
+
+The attempt heartbeats while any scope keeps it alive. So with two pieces
+of work at once, one of its own and one waiting in `ctx.suspendable`, the
+attempt stays alive; once every open scope is inside a `ctx.suspendable`, it
+sends nothing, and Restate may suspend the invocation on what it waits for.
+What then holds:
+
+- When the call answers, a new attempt runs the handler from its first line.
+  What ran before the `ctx.suspendable` runs again, and the call inside it
+  needs an idempotency key to reach the same invocation rather than start
+  another.
+- Other work running at the same time in the same scope is not kept alive
+  while the `ctx.suspendable` is open: it is that scope that stops counting.
+  A scope opened inside `fn` (a `ctx.working` there, or a `ctx.db` call)
+  keeps the attempt alive as ever. Outside any scope, `fn` just runs.
+- Cancellation is as ever: an await of Restate inside `fn` fails with the
+  cancellation, and a `ctx.stoppable` scope around it gets its signal
+  ([cancelling an invocation](#cancelling-an-invocation), and its
+  [known limits](#known-limits)).
+- A `ctx.suspendable` does not pause a _pinned_ scope: OpenCode's scope
+  for a whole turn, its tools included, is pinned, since OpenCode cannot
+  resume a suspended tool call.
 
 ### Views
 
@@ -161,8 +225,11 @@ A view reads the session's database as committed, while handlers may be
 committing at the same time. A chat UI can read a conversation while the
 agent is still working on it, for example. A view reads a snapshot of the
 database as it was when the view's invocation started, whatever the
-handlers commit afterwards. A view that is still running after 16 of their
-commits fails, and Restate retries it ([how readers work](native/src/state/docs/DESIGN.md#readers)).
+handlers commit afterwards. What that snapshot reads stays until the
+handlers' second checkpoint after it. A checkpoint comes every 128 commits,
+or sooner by size. A view that is still running after that fails ("is
+gone"), and Restate retries it (readers are described in sdk-shared-core's
+`src/state/docs/DESIGN.md`).
 
 A view's `db` has no `execute` or `transaction`, and its context has no
 `send`. A write through `query` fails too, because a view's database is
@@ -192,12 +259,13 @@ idempotency key ([calls and sends](#calls-and-sends)).
 
 What each operation does when a new attempt reaches it again:
 
-| Operation  | On a new attempt                                                                                                        |
-| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ctx.db`   | Runs again against the database as committed. Record a stable id with your writes to recognize work already done.       |
-| `ctx.rpc`  | Makes a new call, unless it has an idempotency key; then it reaches the invocation the earlier attempt started.         |
-| `ctx.send` | Sends again, unless it has an idempotency key; then Restate drops the repeat, and a delayed send keeps its first timer. |
-| `tx.send`  | Sent once its transaction commits, and only once ([sends in a transaction](#sends-in-a-transaction)).                   |
+| Operation                      | On a new attempt                                                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.db`                       | Runs again against the database as committed. Record a stable id with your writes to recognize work already done.                     |
+| `ctx.rpc`                      | Makes a new call, unless it has an idempotency key; then it reaches the invocation the earlier attempt started.                       |
+| `ctx.send`                     | Sends again, unless it has an idempotency key; then Restate drops the repeat, and a delayed send keeps its first timer.               |
+| `tx.send`                      | Sent once its transaction commits, and only once ([sends in a transaction](#sends-in-a-transaction)).                                 |
+| `ctx.working`, `ctx.stoppable` | Run their work again. The stop signal is the new attempt's: aborted already if the invocation was cancelled before the attempt began. |
 
 ## The database
 
@@ -223,7 +291,7 @@ more round trip, see [sends in a transaction](#sends-in-a-transaction)).
 Calls to `ctx.db` run one at a time in the order you make them, even when
 you await them together, and so do a transaction's statements. A
 transaction holds `ctx.db` until it ends: inside its body, use `tx`, since a
-call to `ctx.db` is refused.
+call to `ctx.db` is refused (but see [known limits](#known-limits)).
 
 A body that holds its transaction open for more work (a library that batches
 the commits of what it does) can ask whether another call is waiting:
@@ -231,18 +299,20 @@ the commits of what it does) can ask whether another call is waiting:
 behind the transaction. A body that returns on it commits, and the waiting
 call runs after that commit and sees it, so that call waits for one commit
 and no more. A call made before the transaction began does not settle it, and
-a body that ignores it behaves as before.
+a body that ignores it commits when it returns.
 
 If a crash happens between two commits, the first one stays. Statements that
 must succeed or fail together belong in one transaction.
 
 Libraries can keep their data in `ctx.db` too: the
-[pi integration](../agents/src/pi/README.md) stores pi-durable's state there.
+[pi integration](../ai/README.md#pi) stores pi-durable's state there.
 
 ### Errors
 
-An SQL error rejects with a `TerminalError` whose `cause` is the SQL error,
-since a retry would fail the same way. That covers a statement the engine
+An SQL error rejects with a `TerminalError` that carries the SQL error's
+message, since a retry would fail the same way. Its `cause` is an `Error`
+whose `name` is `'SqlError'`; the package exports no class for it, so tell
+it apart by that name. That covers a statement the engine
 rejects, a parameter it can't bind, and a call `ctx.db` refuses, including
 the ones that close it: a `COMMIT` inside a transaction's body, or a
 transaction still open when the handler returns. A storage error closes
@@ -262,7 +332,7 @@ column or index, it runs once on each key's database. Never change a step
 that has already run; add a new one instead. A view of a key that has never
 been written sees empty tables.
 
-Libraries that run in the database add their own tables. `@restatedev/agents`
+Libraries that run in the database add their own tables. `@restatedev/ai`
 names its tables `restate_…`, so give yours other names.
 
 ## Calls and sends
@@ -298,6 +368,7 @@ that in the key, or use no key.
 
 `ctx.cancel(invocationId)` cancels an invocation, as Restate's admin API
 does. It is made at once and not awaited. Handlers and views both have it.
+An id that does not start with `inv` throws a `TerminalError` at once.
 A view that cancels its own object's running handler is a Stop button: the
 handler is cancelled, and the next message waiting for the key runs.
 
@@ -315,16 +386,16 @@ started once the first attempt's cancel took effect. Get the id from a call
 with an idempotency key instead, which gives every attempt the same answer
 ([calls and sends](#calls-and-sends)).
 
-A cancellation reaches a handler as Restate's reaches any handler: once, at
-an await, which fails with a `CancelledError`. The awaits of Restate pending
-when it comes fail (a `ctx.rpc`, a `wait`). A `ctx.db` call is treated
-differently, so that its failure means one thing: a call already under way
-when the cancellation comes runs to its end, and the cancellation goes to
-what the handler awaits next; a `ctx.db` call that fails with a
-`CancelledError` was refused before it began. So a `CancelledError` from
-`ctx.db` says the call did nothing: it wrote nothing, and a `transaction()`
-neither committed nor made its sends. A transaction that resolves committed,
-and its sends are made, once.
+A cancellation reaches a handler once, as a `CancelledError`. When it comes,
+the results of `ctx.rpc` calls still pending reject with it, and the calls
+the attempt made that have not answered are cancelled. If none was pending,
+the cancellation is owed to the handler: its next `ctx.db` call or its next
+`ctx.rpc` fails with it, before anything is written or sent, unless work in
+`ctx.stoppable` takes it (below). `ctx.send` and `ctx.cancel` never fail
+with it. A `ctx.db` call already under way when the cancellation comes runs
+to its end. So a `CancelledError` from `ctx.db` says the call did nothing:
+it wrote nothing, and a `transaction()` neither committed nor made its
+sends. A transaction that resolves committed, and its sends are made, once.
 
 The calls after it work. So a handler can compensate, or make the call
 again:
@@ -341,15 +412,69 @@ try {
 }
 ```
 
+Work that awaits nothing of Restate, such as a model's request that streams
+for minutes, learns of a cancellation only from the stop signal of
+`ctx.stoppable` ([long work outside Restate](#long-work-outside-restate)). A
+cancellation that arrives while such a scope is open, or is still owed to
+the handler when one opens, is told to the work by the signal, and is not
+also owed to the handler's next call. So the database calls the work makes
+as it stops (a framework storing the turn it stopped) are stored.
+
+However the cancellation reached the handler (a `stoppable` scope's signal,
+or a `ctx.rpc` or `ctx.db` call that failed with it, in this attempt or, for
+a cancellation that came while the invocation was suspended, the attempt
+that follows), its end is the cancellation's. A handler that then fails ends
+the invocation as cancelled (`[409] Cancelled`), whatever it fails with and
+however a library wrapped the error; one that returns answers it. This is
+decided when the handler's function settles. A handler that returned, and
+whose database then failed to save, ends with that failure (a storage error
+is retried).
+
+With the SDK's handler option `explicitCancellation: true`, nothing the
+handler awaits fails and no call is cancelled. The stop signal aborts, and
+that is all: the handler's end is its own.
+
+A call that should be cancelled with its handler, and takes no longer than
+an attempt may stay alive for, goes inside `ctx.stoppable`; a wait of hours
+or days stays outside, where the invocation suspends and holds no process.
+The integrations of [`@restatedev/ai`](../ai/README.md) run each model
+request and each tool call in `ctx.stoppable`, a call the tool makes
+included, so a framework's tool needs no scope of its own.
+
 A transaction whose body awaits something else (a `ctx.rpc`) that a
 cancellation reaches fails with it and rolls back, unless the body catches
 it. A retry of a cancelled invocation, after a crash, gets the cancellation
-at its first await; the open that makes what the crash left in the outbox is
-the session's own, and is not failed. No attempt follows a cancelled one, so as an attempt ends, a
-session that a failure ended is opened again, which makes what the outbox
-holds and empties it. Once Restate has shut an attempt down, a cancellation
-carried to its next await is not delivered: what the handler does then
-fails with the attempt's end, and the next attempt gets the cancellation.
+at its first `ctx.db` call or `ctx.rpc`; the open that makes what the crash
+left in the outbox is the session's own, and is not failed. No attempt
+follows a cancelled one, so as an attempt ends, a session that a failure
+ended is opened again, which makes what the outbox holds and empties it.
+Once Restate has shut an attempt down, a cancellation owed to the handler is
+not delivered: a `ctx.rpc` then fails with the attempt's end, the first
+`ctx.db` call on the session the end closed with a plain `Error` ("the
+database is closed") and the next with the attempt's end, and the next
+attempt gets the cancellation.
+
+### Known limits
+
+- **A cancellation does not cancel a call an earlier attempt made.** A call
+  that outlives Restate's inactivity timeout, outside `ctx.working` and
+  `ctx.stoppable` or inside `ctx.suspendable`, suspends the invocation. A
+  cancellation that arrives then ends the turn as cancelled, in the attempt
+  that follows, but that call is not cancelled and runs to its end.
+- **A call the handler does not await still takes the cancellation.** The
+  result of a call made with `void ctx.rpc(...)` rejects with the
+  cancellation like any pending call, and that counts as delivering it: the
+  handler's next `ctx.db` call is then not failed.
+- **A deadlock inside a transaction is not always detected.** A `ctx.db`
+  call made from inside a transaction's body is refused. One made from work
+  started before the transaction, which the body then awaits, waits for the
+  transaction to end, and the transaction waits for it.
+- **Routing covers one copy of the SDK.** Session objects are routed on
+  endpoints built from the copy of `@restatedev/restate-sdk` that
+  `@restatedev/sessions` imports. An endpoint from a CommonJS copy of the
+  SDK, or a process with two copies of `@restatedev/sessions`, is not
+  covered: the handler fails with a terminal error that says the endpoint
+  does not route to it.
 
 ## Sends in a transaction
 
@@ -378,8 +503,9 @@ keys expired.
 
 If an attempt ends between the two commits, the sends stay in the outbox.
 The next exclusive attempt opens the database when it starts, and sends them
-again with the same keys and whatever remains of their delays, which count
-from the commit. Restate drops a send whose key it has already seen. So
+again with the same keys and whatever remains of their delays, counted from
+the end of the transaction's body (the send the commit itself makes counts
+its delay from the commit). Restate drops a send whose key it has already seen. So
 every send of a committed transaction is made once, even if no later attempt
 uses the database, and the sends of a transaction that rolled back or was
 lost are never made.
@@ -421,8 +547,8 @@ an ack, which Restate gives only once the writes before it are stored, and
 the commit waits for that ack, so a commit is one round trip. Whatever a
 crash keeps, the stored head only points to tail entries and checkpoints
 that are stored too. Now and then, a commit first folds the tail into a
-checkpoint (see the
-[state's architecture](native/src/state/docs/ARCHITECTURE.md)).
+checkpoint (see the state's architecture, `src/state/docs/ARCHITECTURE.md`
+in sdk-shared-core).
 
 **The page cache.** The process caches the pages it read and wrote, and the
 database's state as of its last head, for the key's next invocation.
@@ -456,7 +582,7 @@ the head, the tail of recent commits (up to two checkpoints' worth: 128
 commits or 1 MiB each, plus the commit that passed it) and the last two
 checkpoints' manifests (a few bytes per 16 KiB of database, and records of
 up to 1 KiB). A cold read of anything older than the tail is an object
-store read, and each checkpoint, every 128 commits or so, an upload and a
+store read, and each checkpoint (every 128 commits, or sooner by size) an upload and a
 listing of the database's directory. Until its first checkpoint, a
 database is all tail, in Restate. The value may change from one deployment
 to the next: a lower one moves what Restate holds at the next checkpoint, a
@@ -503,7 +629,8 @@ contend for, so a handler awaits whatever it likes.
 and `connect`'s tunnel all build theirs from. That prototype and the
 endpoint's builder are SDK internals as of 1.18.2, so the package pins that
 version. A fetch or Lambda endpoint is not built from it and cannot serve a
-session object; it is refused rather than half-served.
+session object; it is refused rather than half-served (see also
+[known limits](#known-limits)).
 
 What you get:
 
@@ -511,8 +638,9 @@ What you get:
   handle, so a call awaited late isn't held up by a slow call made earlier.
 - **An operation starts when you make it.** A call goes out without an
   `await`, and a failure nobody awaits is not an unhandled rejection.
-- **Cancellation reaches every awaited call**, and each one rejects with
-  `CancelledError`; a `ctx.db` call already under way runs to its end
+- **Cancellation reaches every pending call**, and each one rejects with
+  `CancelledError`; a `ctx.db` call already under way runs to its end, and
+  work in `ctx.stoppable` gets it as its stop signal
   ([cancelling an invocation](#cancelling-an-invocation)).
 
 ```ts
@@ -547,12 +675,12 @@ the tests use them:
   the stock, and an unpaid order releases it when it expires.
 
 Each one runs on its own (`node test/shop.ts`, from here) or together with
-the others (`pnpm --filter e2e serve`, or `node serve.ts ledger shop` in
-[`packages/e2e/`](../e2e) for a few), on port 9080 or `PORT`:
+the others (`node serve.ts` in [`packages/e2e/`](../e2e), or
+`node serve.ts ledger shop` for a few), on port 9080 or `PORT`:
 
 ```sh
 pnpm install && pnpm build   # from the repository root
-pnpm --filter e2e serve                                            # the ledger and the shop, on port 9080
+cd packages/e2e && node serve.ts ledger shop                       # the ledger and the shop, on port 9080
 npx @restatedev/restate-server                                       # Restate, in another terminal
 npx @restatedev/restate deployments register http://localhost:9080
 curl localhost:8080/Ledger/bank/init --json '[8, 1000]'
@@ -561,11 +689,10 @@ curl localhost:8080/Orders/o1/place --json '{"sku": "apple", "qty": 2}'
 ```
 
 Both run through crashes against a real server in
-[the crash test](../e2e/crash.ts) (`pnpm --filter e2e crash`). On one local
-node, 200 ledger transfers in a row take 18.8 ms each.
+[the crash test](../e2e/crash.ts) (`pnpm --filter e2e crash`).
 
 For an agent that keeps its state in `ctx.db`, see
-[`@restatedev/agents/pi`](../agents/src/pi/README.md), which runs pi-durable's
+[`@restatedev/ai/pi`](../ai/README.md#pi), which runs pi-durable's
 storage in the session's database.
 
 ## Caveats
@@ -581,11 +708,12 @@ storage in the session's database.
 - **A shutdown is a restart.** Restate shuts an attempt down once its
   inactivity timeout passes with nothing heard from it, and the next attempt
   runs from the start: when a call it waits for answers, or at once if it
-  waits for none. Only work in `ctx.working`
+  waits for none. Only work in `ctx.working` or `ctx.stoppable`
   ([long work outside Restate](#long-work-outside-restate)) and the
-  database's own calls keep an attempt alive, with a heartbeat every 20
-  seconds (`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds). A deployment that
-  shortens Restate's inactivity timeout must shorten this with it.
+  database's own calls keep an attempt alive: it sends a heartbeat whenever
+  it has been silent for 20 seconds (`RESTATE_SESSIONS_HEARTBEAT`, in
+  milliseconds). A deployment that shortens Restate's inactivity timeout
+  must shorten this with it.
 - **One acked write per commit.** Every commit waits for Restate to ack its
   head's write, a round trip to the runtime. Statements that commit one by
   one pay it each time, so group them in a transaction.
@@ -621,28 +749,43 @@ storage in the session's database.
 
 [`test/support.ts`](test/support.ts) runs a handler's attempts over an
 in-memory copy of the object's state, through crashes and fencing.
-`@restatedev/agents` uses it in its tests too, as `@restatedev/sessions/test/support`.
+`@restatedev/ai` uses it in its tests too, as `@restatedev/sessions/test/support`.
 
 `@restatedev/sessions/internal` exposes what the tests take apart:
 
-- `invoke`: run a handler for one attempt, over a context of your own;
-- `contextOf`: a handler's or view's context over such a context;
-- `Attempt` and `withAttempt`: an attempt's database;
+- `invoke`: run a handler for one attempt, over an `AttemptHost` of your own
+  (its key, request, `Stop`, the object's state as a `Store`, and calls);
+- `contextOf`: a handler's or view's context over such a host;
+- `Attempt` and `withAttempt`: an attempt's database, and how a handler ends;
 - `open` and `asDatabase`: a database over a store of your own;
-- `withStoreWrapper`: fault injection in a session object's store;
-- `configOf`: what a session object's attempts get, for attempts of a test's own.
+- `configOf`: what a session object's attempts get, for attempts of a test's own;
+- `lazyDatabase`: a database opened on first use, as `ctx.db` is;
+- `Connection`, `ConnectionTransaction` and `Store`: the types of `open`'s
+  database, of one of its transactions, and of the store under it;
+- `Stop` and `Scope`: an attempt's cancellation, stop signal and keep-alive
+  scopes, and one such scope; `Working`, `Stoppable` and `Suspendable` are
+  the types of `ctx.working`, `ctx.stoppable` and `ctx.suspendable`;
+- `AttemptDriver`, `Vm` and `AttemptShutDown`: an attempt driven on the
+  explicit recovery VM, the VM, and the error an attempt Restate shut down
+  ends with;
+- `HEAD_KEY`: the state key of a database's head.
 
-It also has what this repository's other libraries need: `Schema` (tables a
-library owns, applied where it uses them; `ensureSchemas` applies several in
-one commit), `database` (another database of
-the same key), `reset` (empty the key's database in a transaction), and
-`cancelled` and `cancelCalls` (explicit cancellation, for a handler with
-`explicitCancellation: true`), and `ScopeKey` and `definitionOf`, for what a
-library keeps for an attempt or for an object.
+It also has what a library that runs in the database can use: `Schema`
+(tables a library owns, applied where it uses them with
+`schema.ensure(ctx.db)`, which fails with a `TerminalError` given a
+transaction's `tx`; `ensureSchemas` applies several in one commit), `database` (another database of the same key),
+`deferSql` and `undeferSql` (queue one statement to run just before a
+transaction's next call, and take it back), `sdk` (the copy of the Restate
+SDK that `@restatedev/sessions` runs, so a library's journaled handlers
+serve beside its objects) and `served` (also exported from
+`@restatedev/sessions`: what `serve` serves, for an endpoint of your own);
+and what an integration of a framework can: `openScope` (a `ctx.stoppable`
+scope held open until it is released, for a framework's hooks; `pinned`, a
+`ctx.suspendable` inside it does not stop it), and `locateScopes` (to tell
+`ctx.suspendable` the scope a framework's hook opened apart from the work it
+keeps alive).
 
-Nothing is kept per process, but the native page cache. Each attempt has a
-scope, which its context holds: what code keeps for the attempt (an agent's
-turn, say) is in it, by a `ScopeKey`, and ends with the attempt. What a
-session object is given (its schema, its store's wrapper) is on its
-definition, and a database or transaction this package makes holds its own
-link to its session.
+Nothing is kept per process but the native page cache, and the wrapper the
+package installs on the SDK's endpoint class. What a session
+object is given (its schema) is on its definition, and a
+database or transaction this package makes holds its own link to its session.

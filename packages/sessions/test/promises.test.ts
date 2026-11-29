@@ -177,7 +177,7 @@ describe.each(surfaces)('over $name', ({ run }) => {
     });
   });
 
-  test('a call made behind a transaction runs after it, in the order it was made', async () => {
+  test('[S-37] a call made behind a transaction runs after it, in the order it was made', async () => {
     await run(async (db) => {
       await db.execute('CREATE TABLE t(id INTEGER PRIMARY KEY AUTOINCREMENT, n INTEGER)');
       const order: string[] = [];

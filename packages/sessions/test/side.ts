@@ -63,6 +63,13 @@ export interface SideOptions {
   fail?: Record<string, { code: number; message: string }>;
   /** Give each call an invocation id of its own (`inv_<n>`), rather than `inv_started` for all. */
   idPerCall?: boolean;
+  /** The service protocol the invocation negotiated, as its content type: V8 unless given. */
+  contentType?: string;
+  /**
+   * With {@link lazy}, the state keys the start message carries, as they are
+   * when the invocation starts: the head alone unless given.
+   */
+  preload?: string[];
 }
 
 const signal = () => frame(TYPE.signal, [...uint(2, 1), ...bytes(4, [])]);
@@ -142,7 +149,7 @@ export function restateSide(state = new Map<string, Uint8Array>(), options: Side
   let signalledAt: number | undefined;
 
   const stream: Stream = {
-    headers: { 'content-type': V8 },
+    headers: { 'content-type': options.contentType ?? V8 },
     body,
     writeHead: (status, headers) => void (head = { status, headers }),
     write: (chunk) => void chunks.push(chunk),
@@ -196,14 +203,15 @@ export function restateSide(state = new Map<string, Uint8Array>(), options: Side
     get signalledAt() {
       return signalledAt;
     },
-    /** Start the invocation for `key` with `input`. */
-    start(key: string, input: unknown) {
-      // Lazy, only the head is known: the attempt reads the rest from Restate.
-      const known = lazy ? [...state].filter(([k]) => k === HEAD_KEY) : [...state];
+    /** Start the invocation for `key` with `input`, under `invocationId` (`inv_test` unless given). */
+    start(key: string, input: unknown, { invocationId = 'inv_test' }: { invocationId?: string } = {}) {
+      // Lazy, only the head is known (or what `preload` names): the attempt reads the rest from Restate.
+      const preloaded = new Set(options.preload ?? [HEAD_KEY]);
+      const known = lazy ? [...state].filter(([k]) => preloaded.has(k)) : [...state];
       toSdk.push(
         frame(TYPE.start, [
           ...bytes(1, [1, 2, 3, 4]),
-          ...bytes(2, 'inv_test'),
+          ...bytes(2, invocationId),
           // Known entries: the input, and for a retry of a cancelled
           // invocation the signal the earlier attempt got. Restate sends
           // every attempt the entries of the ones before it, and the VM is

@@ -3,6 +3,8 @@
 // session goes on; a storage error ends the session, and is retried; the
 // handler's own errors pass as they are.
 import * as restate from '@restatedev/sessions';
+import * as internal from '@restatedev/sessions/internal';
+import { database } from '@restatedev/sessions/internal';
 import { expect, it } from 'vitest';
 import { sqlAttempt } from './support.ts';
 
@@ -13,18 +15,33 @@ const failure = (promise: Promise<unknown>) =>
     (error: unknown) => error,
   );
 
-it('an SQL error of ctx.db is terminal, and the session goes on', async () => {
+it('[S-34] an SQL error of ctx.db is terminal, and the session goes on', async () => {
   const a = sqlAttempt({ map: new Map() });
   await a.end(async () => {
     const error = await failure(a.db.execute('SELECT * FROM missing'));
     expect(error).toBeInstanceOf(restate.TerminalError);
     expect((error as Error).message).toMatch(/missing/);
     expect((error as Error).cause).toBeInstanceOf(Error);
+    expect((error as Error).cause).toHaveProperty('name', 'SqlError');
     expect(await a.db.values('SELECT 1')).toEqual([[1]]);
   });
 });
 
-it('rows with a column named twice are terminal, in a handler and in a body', async () => {
+it('[S-34] neither the package’s entry nor its internal entry exports SqlError', () => {
+  expect('SqlError' in restate).toBe(false);
+  expect('SqlError' in internal).toBe(false);
+});
+
+it('[S-34] an SQL error whose text names the attempt’s end is an SQL error all the same', async () => {
+  const a = sqlAttempt({ map: new Map() });
+  await a.end(async () => {
+    const error = await failure(a.db.execute('SELECT * FROM "restate-sessions: the attempt is over"'));
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect(await a.db.values('SELECT 1')).toEqual([[1]]);
+  });
+});
+
+it('[S-34] rows with a column named twice are terminal, in a handler and in a body', async () => {
   const a = sqlAttempt({ map: new Map() });
   const twice = 'SELECT 1 AS id, 2 AS id';
   await a.end(async () => {
@@ -36,7 +53,7 @@ it('rows with a column named twice are terminal, in a handler and in a body', as
   });
 });
 
-it("an SQL error inside a transaction is terminal there, and the body's rethrowing it rolls back", async () => {
+it("[S-34] an SQL error inside a transaction is terminal there, and the body's rethrowing it rolls back", async () => {
   const a = sqlAttempt({ map: new Map() });
   await a.end(async () => {
     await a.db.execute('CREATE TABLE t (n INTEGER)');
@@ -54,7 +71,7 @@ it("an SQL error inside a transaction is terminal there, and the body's rethrowi
   });
 });
 
-it("the body's own error passes as it is, and is retried", async () => {
+it("[S-34] the body's own error passes as it is, and is retried", async () => {
   const a = sqlAttempt({ map: new Map() });
   const own = new Error('the payment service is down');
   const error = await failure(
@@ -68,7 +85,7 @@ it("the body's own error passes as it is, and is retried", async () => {
   expect(error).toBe(own);
 });
 
-it('a call to ctx.db, or a nested transaction, from inside a body is terminal', async () => {
+it('[S-34][S-37] a call to ctx.db, or a nested transaction, from inside a body is terminal', async () => {
   const a = sqlAttempt({ map: new Map() });
   await a.end(async () => {
     await a.db.execute('CREATE TABLE t (n INTEGER)');
@@ -81,7 +98,7 @@ it('a call to ctx.db, or a nested transaction, from inside a body is terminal', 
   });
 });
 
-it('a parameter the session cannot bind is terminal', async () => {
+it('[S-34] a parameter the session cannot bind is terminal', async () => {
   const a = sqlAttempt({ map: new Map() });
   await a.end(async () => {
     const error = await failure(a.db.values('SELECT ?', [new Date() as never]));
@@ -118,21 +135,70 @@ it('statements a body makes but does not await run before its commit', async () 
   });
 });
 
-it('a statement that ends the transaction of a body is terminal, though it ends the session', async () => {
+it('[S-34] a statement that ends the transaction of a body is terminal, though it ends the session', async () => {
   const a = sqlAttempt({ map: new Map() });
   const error = await failure(a.end(() => a.db.transaction((tx) => tx.execute('COMMIT'))));
   expect(error).toBeInstanceOf(restate.TerminalError);
   expect((error as Error).message).toMatch(/ended the transaction/);
 });
 
-it('a transaction the handler left open is terminal', async () => {
+it('[S-34][S-35] a transaction the handler left open is terminal: the failed save fails a handler that returned', async () => {
   const a = sqlAttempt({ map: new Map() });
   const error = await failure(a.end(() => a.db.execute('BEGIN')));
   expect(error).toBeInstanceOf(restate.TerminalError);
   expect((error as Error).message).toMatch(/left open/);
 });
 
-it('a storage error ends the session, and is retried', async () => {
+it('[S-35] the handler’s own error wins over a failed save', async () => {
+  const a = sqlAttempt({ map: new Map() });
+  const own = new Error('the work failed');
+  const error = await failure(
+    a.end(async () => {
+      await a.db.execute('BEGIN');
+      throw own;
+    }),
+  );
+  expect(error).toBe(own);
+});
+
+it('[S-35] a failed end of a database from database() fails a handler that returned', async () => {
+  const a = sqlAttempt({ map: new Map() });
+  const error = await failure(
+    a.end(async () => {
+      await database(a.db, 'other').execute('BEGIN');
+      return 'returned';
+    }),
+  );
+  expect(error).toBeInstanceOf(restate.TerminalError);
+  expect((error as Error).message).toMatch(/left open/);
+});
+
+it('[S-37] a call of ctx.db from work started before a transaction is not refused inside its body: it waits for the transaction', async () => {
+  const a = sqlAttempt({ map: new Map() });
+  await a.end(async () => {
+    const gate = Promise.withResolvers<void>();
+    // Work started before the transaction, which calls ctx.db once the body lets it.
+    const work = (async () => {
+      await gate.promise;
+      return a.db.values('SELECT 1');
+    })();
+    const first = await a.db.transaction(async (tx) => {
+      gate.resolve();
+      // Awaiting `work` here would wait forever: it waits for this transaction.
+      return Promise.race([
+        work.then(
+          () => 'answered',
+          () => 'refused',
+        ),
+        tx.queued.then(() => 'queued'),
+      ]);
+    });
+    expect(first).toBe('queued');
+    expect(await work).toEqual([[1]]);
+  });
+});
+
+it('[S-34] a storage error ends the session, and is retried', async () => {
   const fence = { closed: false };
   const a = sqlAttempt({ map: new Map(), fence });
   const error = await failure(

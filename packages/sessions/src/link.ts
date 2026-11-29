@@ -1,8 +1,7 @@
-// A private link on the objects this code makes: set once, as it makes one,
-// and read by its code alone (a database's session, a transaction's reset, a
-// definition's own). Not enumerable, so the object reads as its fields alone.
+// A private link from an object this package makes to a value (the attempt
+// behind a `ctx.db`, the stop of a context): set once at creation and read
+// only by this package. Not enumerable, so the object shows only its fields.
 
-/** A link of one kind, on the objects that have one. */
 export class Link<T> {
   private readonly key: symbol;
 
@@ -10,7 +9,7 @@ export class Link<T> {
     this.key = Symbol(what);
   }
 
-  /** `owner`, linked to `value`: once, as it is made (before it is frozen). */
+  /** Link `owner` to `value`, once, before it is frozen. */
   on<O extends object>(owner: O, value: T): O {
     return Object.defineProperty(owner, this.key, { value });
   }

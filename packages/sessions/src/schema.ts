@@ -1,37 +1,19 @@
-// The schema of a session object's databases: each key's database is made by the
-// same steps, in order, applied once per key, as its first exclusive attempt
-// opens it. A database keeps how far each schema got in its record `schema` (beside
-// its tables, in none of them), committed with the steps, so a step
-// added later (a column, an index) runs on each key's database once, as that
-// key is next opened:
-//
-//   const notes = restate.sessionObject({
-//     name: 'notes',
-//     schema: ['CREATE TABLE notes (text TEXT NOT NULL)', 'ALTER TABLE notes ADD COLUMN at TEXT'],
-//     handlers: { ... },
-//   });
-//
-// A step is a statement, or an async function of the transaction (to move
-// data, say). Steps are never changed or removed once they ran: a change is
-// a step of its own.
-//
-// A view applies the steps its key's database lacks in its own session,
-// which stores nothing, then reads: a key never written reads as
-// empty tables. This repository's libraries (@restatedev/agents) keep their tables
-// in a schema of their own name, which `schema.ensure(ctx.db)` applies where
-// they use them, in any object (`ensureSchemas(ctx.db, [...])` for several at
-// once, in one commit): internal, from @restatedev/sessions/internal.
-import type { Connection, DatabaseReader, DatabaseWriter, ConnectionTransaction } from './database.ts';
+// The schema of the databases of a session object. Every key's database is
+// made by the same steps, in order, each applied once. The record `schema`
+// holds how many steps of each schema the database has, committed with the
+// steps, so a step added later (a column, an index) runs on each key's
+// database when that key is next opened. A view applies missing steps only in
+// its session, which stores nothing, so a key never written reads as empty
+// tables. Libraries (@restatedev/ai) keep their tables in a named `Schema` and
+// apply it where they use it with `schema.ensure(ctx.db)`, or `ensureSchemas`
+// for several in one commit (from @restatedev/sessions/internal).
+import { TerminalError } from '@restatedev/restate-sdk';
+import { Connection, type DatabaseReader, type DatabaseWriter, type ConnectionTransaction } from './database.ts';
 import { Link } from './link.ts';
 
-/**
- * The database's record of its schemas: how many steps of each it has, by
- * name. One record, so that `reset` clears all of them, a library's this
- * process never loaded too.
- */
 const RECORD = 'schema';
 
-/** How many steps of each schema the database has, by name. */
+/** How many steps of each schema the database has, by schema name. */
 type Applied = Record<string, number>;
 
 async function appliedIn(db: Connection | ConnectionTransaction): Promise<Applied> {
@@ -39,10 +21,13 @@ async function appliedIn(db: Connection | ConnectionTransaction): Promise<Applie
   return record.length === 0 ? {} : (JSON.parse(new TextDecoder().decode(record)) as Applied);
 }
 
-/** A statement, or an async function of the transaction. */
+/**
+ * A statement, or an async function of the transaction (to move data). A step
+ * never changes or goes away once it ran: a change is a new step.
+ */
 export type Step = string | ((tx: DatabaseWriter) => Promise<void>);
 
-/** A part of a database's schema: its `name`, and the `steps` that make it, in order. */
+/** A named part of a database schema: the `steps` that make it, in order. */
 export class Schema {
   readonly name: string;
   readonly steps: readonly Step[];
@@ -53,9 +38,8 @@ export class Schema {
   }
 
   /**
-   * Apply the steps `db` lacks: a library's tables, where it uses them, in
-   * any object. On a handler's `ctx.db`, once per attempt, and a shared
-   * handler's are its own, vanishing with its session.
+   * Apply the steps that `db` lacks, in any object. On `ctx.db` this runs
+   * once per attempt. In a view the steps are never stored.
    */
   ensure(db: DatabaseReader | Connection): Promise<void> {
     return ensureSchemas(db, [this]);
@@ -63,35 +47,37 @@ export class Schema {
 }
 
 /**
- * Apply the steps of `schemas` that `db` lacks, as {@link Schema.ensure}
- * does each, in one transaction: a database that lacks several (a key's
- * first handler, say) gets them in one commit rather than one each.
+ * {@link Schema.ensure} for several schemas in one transaction, so a database
+ * that lacks several (on the first handler of a key) gets them in one commit.
  */
 export function ensureSchemas(db: DatabaseReader | Connection, schemas: readonly Schema[]): Promise<void> {
   const ensure = ensureOf(db);
-  return ensure ? ensure(schemas) : apply(db as Connection, schemas);
+  if (ensure) return ensure(schemas);
+  if (db instanceof Connection) return apply(db, schemas);
+  // A transaction `tx`, for example, cannot commit the steps itself.
+  return Promise.reject(
+    new TerminalError("Schema.ensure takes a handler's ctx.db (or its reader), or a database of asDatabase"),
+  );
 }
 
-/** How a database applies schemas: a handler's (`ctx.db`, its reader), or one of `asDatabase`. */
+/** How a database applies schemas: `ctx.db`, its reader, or a database from `asDatabase`. */
 type Ensure = (schemas: readonly Schema[]) => Promise<void>;
 
-/** A database's {@link Ensure}. */
 const ENSURE = new Link<Ensure>('Schema.ensure');
 
-/** `db`, which applies schemas with `ensure` (see {@link Schema.ensure}). */
+/** `db`, marked to apply schemas with `ensure`. */
 export const ensuring = <D extends object>(db: D, ensure: Ensure): D => ENSURE.on(db, ensure);
 
-/** How `db` applies schemas, if it is a database of this package's. */
+/** How `db` applies schemas, if this package made it. */
 export const ensureOf = (db: object): Ensure | undefined => ENSURE.of(db);
 
-/** Apply the steps of `schemas` that `db` lacks, in one transaction, with how far each got. */
+/** Apply the steps of `schemas` that `db` lacks, in one transaction, and record them. */
 export async function apply(db: Connection, schemas: readonly Schema[], { reader = false } = {}) {
   if (behind(await appliedIn(db), schemas).length === 0) return;
-  // Again in the transaction, which holds the session: a call before it may
-  // have applied them.
+  // Check again in the transaction, which holds the session: an earlier call may have applied them.
   await db.transaction(async (tx) => {
     if (!reader) return applyIn(tx, schemas);
-    // A reader's session is query-only, but for its schemas.
+    // A reader session is query-only, except while applying schemas.
     await tx.execute('PRAGMA query_only = 0');
     try {
       await applyIn(tx, schemas);
@@ -101,8 +87,7 @@ export async function apply(db: Connection, schemas: readonly Schema[], { reader
   });
 }
 
-/** Apply the steps of `schemas` that the transaction `tx` lacks, and record how far each got. */
-export async function applyIn(tx: ConnectionTransaction, schemas: readonly Schema[]) {
+async function applyIn(tx: ConnectionTransaction, schemas: readonly Schema[]) {
   const applied = await appliedIn(tx);
   const lacking = behind(applied, schemas);
   if (lacking.length === 0) return;
@@ -115,59 +100,6 @@ export async function applyIn(tx: ConnectionTransaction, schemas: readonly Schem
   tx.setRecord(RECORD, new TextEncoder().encode(JSON.stringify(applied)));
 }
 
-/** The schemas of `schemas` that `applied` lacks steps of. */
+/** The schemas with steps missing from `applied`. */
 const behind = (applied: Applied, schemas: readonly Schema[]) =>
   schemas.filter((schema) => (applied[schema.name] ?? 0) < schema.steps.length);
-
-/**
- * Empty the database in the transaction `tx`: drop every table, view, index
- * and trigger, and forget every schema, then apply `schemas` again. Its
- * other records (the outbox) stay. It commits with `tx`: what `tx` writes
- * after it are the new database's first rows.
- */
-export async function dropAll(tx: ConnectionTransaction, schemas: readonly Schema[]) {
-  const made = await tx.query<{ type: string; name: string }>(
-    "SELECT type, name FROM sqlite_schema WHERE substr(name, 1, 7) != 'sqlite_'",
-  );
-  // A trigger or view may name a table; an index goes with its table.
-  for (const type of ['trigger', 'view']) {
-    for (const { name } of made.filter((m) => m.type === type)) await drop(tx, type, name);
-  }
-  for (const name of await childrenFirst(
-    tx,
-    made.filter((m) => m.type === 'table').map((m) => m.name),
-  )) {
-    await drop(tx, 'table', name);
-  }
-  tx.setRecord(RECORD, new Uint8Array());
-  await applyIn(tx, schemas);
-}
-
-function drop(tx: ConnectionTransaction, type: string, name: string) {
-  return tx.execute(`DROP ${type.toUpperCase()} IF EXISTS "${name.replaceAll('"', '""')}"`);
-}
-
-/**
- * `tables`, each after every table whose foreign keys name it: with foreign
- * keys on, dropping a table deletes its rows, which a child's rows may not
- * outlive. Tables in a cycle stay in their order.
- */
-async function childrenFirst(tx: ConnectionTransaction, tables: string[]): Promise<string[]> {
-  const parents = new Map<string, Set<string>>();
-  for (const name of tables) {
-    const keys = await tx.query<{ table: string }>('SELECT "table" FROM pragma_foreign_key_list(?)', [name]);
-    // SQL names are case-insensitive.
-    const own = name.toLowerCase();
-    parents.set(name, new Set(keys.map((k) => k.table.toLowerCase()).filter((t) => t !== own)));
-  }
-  const ordered: string[] = [];
-  let left = tables;
-  while (left.length > 0) {
-    const named = new Set(left.flatMap((name) => [...parents.get(name)!]));
-    const unnamed = left.filter((name) => !named.has(name.toLowerCase()));
-    const next = unnamed.length > 0 ? unnamed : left;
-    ordered.push(...next);
-    left = left.filter((name) => !next.includes(name));
-  }
-  return ordered;
-}

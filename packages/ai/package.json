@@ -1,0 +1,113 @@
+{
+  "name": "@restatedev/ai",
+  "version": "0.11.2",
+  "description": "Framework integrations for Restate session objects: pi, LangGraph and OpenCode, each with its storage in the object's SQL database",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/restatedev/sdk-sessions.git",
+    "directory": "packages/ai"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./pi": "./src/pi/index.ts",
+    "./langgraph": "./src/langgraph/index.ts",
+    "./opencode": "./src/opencode/index.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      "./pi": {
+        "types": "./dist/pi/index.d.ts",
+        "default": "./dist/pi/index.js"
+      },
+      "./langgraph": {
+        "types": "./dist/langgraph/index.d.ts",
+        "default": "./dist/langgraph/index.js"
+      },
+      "./opencode": {
+        "types": "./dist/opencode/index.d.ts",
+        "default": "./dist/opencode/index.js"
+      }
+    }
+  },
+  "scripts": {
+    "test": "vitest run",
+    "build:ts": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "pnpm build:ts"
+  },
+  "devDependencies": {
+    "@ai-sdk/provider": "3.0.8",
+    "@earendil-works/chord": "1.7.0",
+    "@earendil-works/pi-ai": "1.7.0",
+    "@earendil-works/pi-durable": "1.7.0",
+    "@earendil-works/pi-schema": "1.7.0",
+    "@langchain/core": "1.4.0",
+    "@langchain/langgraph": "1.7.3",
+    "@langchain/langgraph-checkpoint": "1.2.2",
+    "@langchain/langgraph-checkpoint-validation": "1.2.0",
+    "@opencode/core": "2.2.7",
+    "@opencode/plugin": "2.2.7",
+    "@opencode/sdk": "2.2.7",
+    "@opencode/server": "2.2.7",
+    "@restatedev/sessions": "workspace:*",
+    "effect": "4.1.0",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "@earendil-works/chord": "~1.7.0",
+    "@earendil-works/pi-ai": "~1.7.0",
+    "@earendil-works/pi-durable": "~1.7.0",
+    "@langchain/core": "^1.4.0",
+    "@langchain/langgraph": "^1.7.3",
+    "@langchain/langgraph-checkpoint": "^1.2.2",
+    "@opencode/core": "2.2.7",
+    "@opencode/plugin": "2.2.7",
+    "@opencode/sdk": "2.2.7",
+    "@opencode/server": "2.2.7",
+    "@restatedev/sessions": "workspace:^",
+    "effect": "4.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/chord": {
+      "optional": true
+    },
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-durable": {
+      "optional": true
+    },
+    "@langchain/core": {
+      "optional": true
+    },
+    "@langchain/langgraph": {
+      "optional": true
+    },
+    "@langchain/langgraph-checkpoint": {
+      "optional": true
+    },
+    "@opencode/core": {
+      "optional": true
+    },
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "@opencode/sdk": {
+      "optional": true
+    },
+    "@opencode/server": {
+      "optional": true
+    },
+    "effect": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

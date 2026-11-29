@@ -1,6 +1,6 @@
-// What `restate.connect` hands the Restate SDK: the services given, each with
-// what it needs beside it. The SDK's own `connect` binds exactly what it is
-// given, which left every agent without its companion.
+// What `restate.connect` hands the Restate SDK: the services given, each
+// once, or those RESTATE_SERVE_ONLY names; never a remote handle, which the
+// SDK's own `connect` would bind.
 import type * as sdk from '@restatedev/restate-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,10 +12,8 @@ vi.mock('@restatedev/restate-sdk', async (original) => ({
 }));
 
 const restate = await import('@restatedev/sessions');
-const { needing } = await import('@restatedev/sessions/internal');
 
-const companion = restate.object({ name: 'notes.prebuilt.restate', handlers: {} });
-const agent = needing(restate.sessionObject({ name: 'notes', handlers: { add: async () => {} } }), () => [companion]);
+const notes = restate.sessionObject({ name: 'notes', handlers: { add: async () => {} } });
 const lists = restate.sessionObject({ name: 'lists', handlers: { add: async () => {} } });
 
 /** The options the SDK's `connect` was called with. */
@@ -27,16 +25,16 @@ describe('restate.connect', () => {
     delete process.env.RESTATE_SERVE_ONLY;
   });
 
-  it('binds the companion the SDK would have left out, and passes the rest through', () => {
-    restate.connect({ services: [agent], name: 'notes-v1' });
-    expect(options().services.map((s) => s.name)).toEqual(['notes', 'notes.prebuilt.restate']);
+  it('binds the services it is given, each once, and passes the rest through', () => {
+    restate.connect({ services: [notes, lists, notes], name: 'notes-v1' });
+    expect(options().services.map((s) => s.name)).toEqual(['notes', 'lists']);
     expect(options().name).toBe('notes-v1');
   });
 
-  it('honours RESTATE_SERVE_ONLY, each named service with what it needs', () => {
+  it('honours RESTATE_SERVE_ONLY', () => {
     process.env.RESTATE_SERVE_ONLY = 'notes';
-    restate.connect({ services: [agent, lists], name: 'notes-v1' });
-    expect(options().services.map((s) => s.name)).toEqual(['notes', 'notes.prebuilt.restate']);
+    restate.connect({ services: [notes, lists], name: 'notes-v1' });
+    expect(options().services.map((s) => s.name)).toEqual(['notes']);
   });
 
   it('refuses a remote handle, as serving one does', () => {

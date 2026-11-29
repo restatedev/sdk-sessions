@@ -71,15 +71,15 @@ jobs:
       - run: pnpm --filter e2e concurrency
       - run: pnpm --filter e2e explicit-recovery
       - run: pnpm --filter e2e versions
-      - run: pnpm --filter e2e tools
-      - run: pnpm --filter e2e steering
       - run: pnpm --filter e2e crash
+      - run: pnpm --filter e2e turns
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: restate-latest-logs
           path: |
             /tmp/restate-sessions-examples-*
+            /tmp/restate-sessions-turns-*
             /tmp/restate-sessions-versions-*
             /tmp/recovery-*/server.log
           if-no-files-found: ignore
@@ -108,10 +108,11 @@ jobs:
       - run: pnpm build
       - run: pnpm --filter @restatedev/sessions test
       - run: pnpm --filter @restatedev/sessions test:rust
-      - run: pnpm --filter @restatedev/agents test
+      - run: pnpm --filter @restatedev/ai test
       - run: pnpm --filter e2e concurrency
       - run: pnpm --filter e2e explicit-recovery
       - run: pnpm --filter e2e versions
+      - run: pnpm --filter e2e turns
 
   bench:
     # The end-to-end benchmark, kept as an artifact per night: numbers to

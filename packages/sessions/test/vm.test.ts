@@ -4,7 +4,7 @@
 // and no SDK: this is the binding alone.
 import { describe, expect, it } from 'vitest';
 import { isShutDown, Vm } from '../src/vm.ts';
-import { bytes, decode, field, frame, uint } from './wire.ts';
+import { bytes, frame, uint } from './wire.ts';
 import { drain, startedVm as started, TYPE, types, V8, value } from './vm-support.ts';
 
 describe('the attempt VM on the wire', () => {
@@ -39,58 +39,7 @@ describe('the attempt VM on the wire', () => {
     expect(types(vm.takeOutput())).toContain(TYPE.error);
   });
 
-  it('a state value the invocation knows completes at once, asking Restate nothing', () => {
-    const vm = started('"hello"', { state: { greeting: '"hi"' } });
-    const handle = vm.getState('greeting');
-    expect(drain(vm)).toEqual([{ handle, kind: 'success', bytes: Buffer.from('"hi"') }]);
-    expect(types(vm.takeOutput())).toEqual([]);
-  });
-
-  it('a state value a complete state does not hold completes as void', () => {
-    const vm = started('"hello"');
-    const handle = vm.getState('missing');
-    expect(drain(vm)).toEqual([{ handle, kind: 'void' }]);
-    expect(types(vm.takeOutput())).toEqual([]);
-  });
-
-  it('a state value of a partial state is read from Restate, and its completion notifies the handle', () => {
-    const vm = started('"hello"', { partial: true });
-    const handle = vm.getState('greeting', 'greeting');
-    // The read went out as an ephemeral get, and nothing is ready yet.
-    const output = vm.takeOutput();
-    expect(types(output)).toEqual([TYPE.getStateEphemeral]);
-    expect(drain(vm)).toEqual([]);
-    // Its id on the wire is the VM's, not the handle's: answer the one it asked with.
-    const command = decode(output.subarray(8));
-    expect(command.get(2)).toEqual([Buffer.from('greeting')]);
-    const id = command.get(1)![0] as number;
-    vm.notifyInput(frame(TYPE.getStateEphemeralNotification, [...uint(1, id), ...field(5, 2, value('"hi"'))]));
-    expect(drain(vm)).toEqual([{ handle, kind: 'success', bytes: Buffer.from('"hi"') }]);
-  });
-
-  it('a write asking to be acked is notified when Restate stores it, and one that does not at once', () => {
-    const vm = started('"hello"');
-    const acked = vm.setState('a', Buffer.from('1'), 'a', true);
-    const unacked = vm.setState('b', Buffer.from('2'), 'b', false);
-    // The one that does not ask is notified at once; the other waits.
-    expect(drain(vm)).toEqual([{ handle: unacked, kind: 'void' }]);
-    expect(types(vm.takeOutput())).toEqual([TYPE.setState, TYPE.setState]);
-    // Restate acks the first command it was sent.
-    vm.notifyInput(frame(TYPE.commandAck, uint(1, 1)));
-    expect(drain(vm)).toEqual([{ handle: acked, kind: 'void' }]);
-  });
-
-  it('a value written by the attempt is read back without asking Restate', () => {
-    const vm = started('"hello"', { partial: true });
-    vm.setState('greeting', Buffer.from('"hi"'));
-    vm.takeOutput();
-    drain(vm); // the write, notified at once since it asked for no ack
-    const handle = vm.getState('greeting');
-    expect(drain(vm)).toEqual([{ handle, kind: 'success', bytes: Buffer.from('"hi"') }]);
-    expect(types(vm.takeOutput())).toEqual([]);
-  });
-
-  it('the cancel signal shows in isCancelled, with no notification of its own', () => {
+  it('[A-7] the cancel signal shows in isCancelled, with no notification of its own', () => {
     const vm = started('"hello"');
     expect(vm.isCancelled()).toBe(false);
     vm.notifyInput(frame(TYPE.signal, [...uint(2, 1), ...bytes(4, [])]));
@@ -105,12 +54,12 @@ describe('the attempt VM on the wire', () => {
     expect(vm.state()).toBe('closed');
   });
 
-  it('closing the input while the handler runs shuts the attempt down', () => {
-    const vm = started('"hello"', { partial: true });
-    const handle = vm.getState('greeting');
+  it('[A-4] closing the input while the handler runs shuts the attempt down', () => {
+    const vm = started('"hello"');
+    const handle = vm.call('Store', 'reserve', Buffer.from('"x"'));
     vm.takeOutput();
     vm.notifyInputClosed();
-    // The read is never answered: taking notifications says the attempt is over.
+    // The call is never answered: taking notifications says the attempt is over.
     let thrown: unknown;
     try {
       drain(vm);
@@ -118,7 +67,7 @@ describe('the attempt VM on the wire', () => {
       thrown = error;
     }
     expect(isShutDown(thrown)).toBe(true);
-    expect(handle).toBeTypeOf('number');
+    expect(handle.result).toBeTypeOf('number');
     expect(vm.state()).toBe('closed');
   });
 

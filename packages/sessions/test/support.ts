@@ -5,15 +5,16 @@ import { randomUUID } from 'node:crypto';
 import * as restate from '@restatedev/sessions';
 import {
   asDatabase,
+  AttemptShutDown,
   configOf,
   contextOf,
   lazyDatabase,
   open,
   Attempt,
-  type SqlHost,
+  Stop,
   withAttempt,
 } from '@restatedev/sessions/internal';
-import type { AttemptContext, Store, Working } from '@restatedev/sessions/internal';
+import type { AttemptHost, Store } from '@restatedev/sessions/internal';
 
 /**
  * A handler's `ctx.db` over `map` without the SDK, opened on its first call:
@@ -63,7 +64,7 @@ export interface AttemptOptions {
   cancel?: (invocationId: string) => void;
   /** Before each of the attempt's state requests. */
   onRequest?: () => void;
-  /** The `ctx.run` that syncs a commit's writes: it may reject, as one the attempt's end left, or the SDK cancelled, does. */
+  /** The store's sync of a commit's writes: it may reject, as one the attempt's end left, or the SDK cancelled, does. */
   onSync?: () => Promise<void>;
   /**
    * Each request the attempt awaits (a state get, the state's keys, a sync),
@@ -77,19 +78,15 @@ export interface AttemptOptions {
   object?: { readonly name: string };
   /** The object's name, if no `object`: by default, one of its own. */
   service?: string;
-  /**
-   * The handler's `ctx.working`, as the VM's attempt has it: by default, it
-   * just runs. The database's own calls do not use it here.
-   */
-  working?: Working;
 }
 
 /**
- * `ctx.db` of an attempt, @restatedev/sessions's own, over
- * `map`, and `end`, which runs the handler and ends the attempt's session
- * as an object's handler does. Each attempt is a database of its own in this
- * process (a namespace of its own), so that one a crash abandoned does not
- * share the page cache.
+ * `ctx.db` of an attempt, @restatedev/sessions's own, over `map`, and `end`,
+ * which runs the handler and ends the attempt's session as an object's
+ * handler does. Each attempt is a database of its own in this process (a
+ * namespace of its own), so that one a crash abandoned does not share the
+ * page cache. Its `stop` counts the scopes of `ctx.working` and
+ * `ctx.stoppable` that keep the attempt alive (`stop.alive`).
  */
 export function sqlAttempt({
   map,
@@ -104,87 +101,94 @@ export function sqlAttempt({
   shared = false,
   object,
   service = object?.name ?? `test-${randomUUID()}`,
-  working,
 }: AttemptOptions) {
   const check = () => {
     onRequest();
     if (fence.closed) throw new Error('fenced');
   };
-  const end = Promise.withResolvers<void>();
-  end.promise.catch(() => {});
-  // The SDK's `attemptCompletedSignal`: aborted when the attempt ends, however it ends.
+  // The request's `attemptCompletedSignal`: aborted when the attempt ends, however it ends.
   const attemptCompleted = new AbortController();
-  const ended = () => attemptCompleted.abort();
-  const target = { service };
-  const ctx = {
-    shared,
-    key,
-    request: () => ({ id, target, attemptCompletedSignal: attemptCompleted.signal }),
-    invocationEndPromise: end,
-    defaultSerde: restate.serde.json,
-    get: async (k: string) => {
+  // The stop signal of `ctx.stoppable`, the cancellation owed and the scopes, by the driver's rules (`src/stop.ts`).
+  const stop = new Stop();
+  const ended = (reason: Error = new AttemptShutDown()) => {
+    stop.end(reason);
+    attemptCompleted.abort(reason);
+  };
+  const store: Store = {
+    get: async (k) => {
       onRequest();
-      const value = map.get(k) ?? null;
+      const value = map.get(k);
       await onAwait();
       return value;
     },
-    set: (k: string, value: Uint8Array) => {
+    set: (k, value) => {
       check();
       map.set(k, Uint8Array.from(value));
     },
-    clear: (k: string) => {
+    clear: (k) => {
       check();
       map.delete(k);
     },
-    stateKeys: async () => {
+    keys: async () => {
       onRequest();
       const keys = [...map.keys()];
       await onAwait();
       return keys;
     },
-    run: async () => {
+    sync: async () => {
       await onSync();
       await onAwait();
     },
-    genericSend: (s: restate.GenericSend<Uint8Array>) => {
-      check();
-      send(s);
+  };
+  const host: AttemptHost = {
+    key,
+    request: {
+      id,
+      target: { service, key },
+      attemptCompletedSignal: attemptCompleted.signal,
+    } as unknown as restate.Request,
+    stop,
+    store,
+    call: () => {
+      throw new Error('this attempt calls nothing');
     },
-  } satisfies SqlHost;
-  const attempt = new Attempt(ctx, object && configOf(object));
-  const cancelled = Promise.withResolvers<void>();
+    send: (s) => {
+      check();
+      // The outbox's: its parameter is the bytes it stored.
+      send(s as restate.GenericSend<Uint8Array>);
+    },
+    cancel,
+  };
+  const attempt = new Attempt(host, shared, object && configOf(object));
   return {
     db: attempt.db,
-    request: ctx.request,
-    /** Restate's explicit cancellation (`restate.internal.asInternal(ctx).cancellation()`), which `cancel` signals. */
-    cancellation: () => cancelled.promise,
-    cancelPreviousCalls: async () => [],
-    /** Cancel the invocation, as Restate does. */
-    cancel: () => cancelled.resolve(),
-    /** `ctx.get` and `ctx.set` of the object's state, as JSON. */
-    get: async <T>(name: string): Promise<T | null> => {
-      const value = await ctx.get(name);
-      return value === null ? null : (JSON.parse(new TextDecoder().decode(value)) as T);
-    },
-    set: (name: string, value: unknown) => ctx.set(name, new TextEncoder().encode(JSON.stringify(value))),
-    clear: (name: string) => ctx.clear(name),
+    /** What the attempt runs on: a test's contexts over another `call` take it. */
+    host,
+    /** The attempt's cancellation, stop signal and scopes. */
+    stop,
     /** The handler's context, over this attempt's `ctx.db`. */
-    ctx: contextOf(sdkOf(ctx, cancel, working), attempt.db, { definition: object }),
+    ctx: contextOf(host, attempt.db),
     /** A view's context, over this attempt's `ctx.db`. */
-    view: contextOf(sdkOf(ctx, cancel), attempt.db, { view: true, definition: object }),
+    view: contextOf(host, attempt.db, { view: true }),
     /** Open the session now, as an exclusive attempt starts. */
     openNow: () => attempt.openNow(),
-    /** `handler`'s result, once its session ended. */
-    end: <T>(handler: () => Promise<T>) => withAttempt(handler, attempt).finally(ended),
-    /** The attempt ends, as when Restate fences or suspends it. */
-    abort: () => {
-      end.reject(new Error('the attempt ended'));
-      ended();
-    },
+    /** `handler`'s result, once its session ended, as an object's handler ends (`withAttempt`). */
+    end: <T>(handler: () => Promise<T>) => withAttempt(handler, attempt, stop).finally(() => ended()),
+    /**
+     * Restate cancels the invocation, as the driver takes it in: the stop
+     * signal aborts with the `CancelledError`, and the cancellation is owed
+     * to the work in a `stoppable` scope, or else to the handler's next call
+     * of its database; with `failedAnAwait`, the caller failed an await of
+     * the handler's with it (a call in flight, as the driver fails it), and
+     * nothing is owed.
+     */
+    cancel: ({ failedAnAwait = false }: { failedAnAwait?: boolean } = {}) => stop.cancel({ failedAnAwait }),
+    /** The attempt ends, as when Restate fences or suspends it: the stop signal aborts with `AttemptShutDown`. */
+    abort: () => ended(),
   };
 }
 
-/** A call or send a {@link fakeContext} was asked for. */
+/** A call or send a {@link fakeHost} was asked for. */
 export interface Made {
   service: string;
   method: string;
@@ -202,23 +206,6 @@ const decoded = (parameter: unknown, inputSerde?: unknown) =>
       : (JSON.parse(new TextDecoder().decode(parameter)) as unknown)
     : parameter;
 
-/** The SDK's context behind a test's attempt `ctx`: its key, request, sends and cancellations. */
-const sdkOf = (
-  ctx: SqlHost & { key: string },
-  cancel: (invocationId: string) => void,
-  working?: Working,
-): AttemptContext =>
-  ({
-    ...(working ? { working } : {}),
-    key: ctx.key,
-    request: () => ctx.request(),
-    genericSend: (send: restate.GenericSend<Uint8Array>) => ctx.genericSend(send),
-    invocation: (id: restate.InvocationId) => ({ cancel: () => cancel(id.toString()) }),
-    genericCall: () => {
-      throw new Error('this attempt calls nothing');
-    },
-  }) as unknown as AttemptContext;
-
 /** A call or send as a test sees it. */
 const made = (c: restate.GenericCall<unknown, unknown> | restate.GenericSend<unknown>): Made => ({
   service: c.service,
@@ -229,8 +216,8 @@ const made = (c: restate.GenericCall<unknown, unknown> | restate.GenericSend<unk
   ...('delay' in c && c.delay !== undefined ? { delay: Number(c.delay) } : {}),
 });
 
-/** The context of one attempt of a session object's handler, for `invoke` of @restatedev/sessions/internal. */
-export function fakeContext({
+/** One attempt of a session object's handler, for `invoke` of @restatedev/sessions/internal. */
+export function fakeHost({
   map,
   key = 'k',
   id = 'inv',
@@ -251,35 +238,22 @@ export function fakeContext({
   cancels?: string[];
   /** The answer to each call. */
   answer?: (call: Made) => unknown;
-}): AttemptContext {
-  const end = Promise.withResolvers<void>();
-  end.promise.catch(() => {});
-  const ctx = {
+}): AttemptHost {
+  return {
     key,
-    request: () => ({
+    request: {
       id,
       target: { service, key, handler: 'h' },
       attemptCompletedSignal: new AbortController().signal,
-    }),
-    invocationEndPromise: end,
-    defaultSerde: restate.serde.json,
-    get: async (k: string) => map.get(k) ?? null,
-    set: (k: string, value: Uint8Array) => void map.set(k, Uint8Array.from(value)),
-    clear: (k: string) => void map.delete(k),
-    stateKeys: async () => [...map.keys()],
-    run: async () => {},
-    genericSend: (s: restate.GenericSend<unknown>) => {
-      sends.push(made(s));
-      return {} as restate.InvocationHandle;
-    },
-    genericCall: (c: restate.GenericCall<unknown, unknown>) => {
+    } as unknown as restate.Request,
+    stop: new Stop(),
+    store: memoryStore(map),
+    call: (c) => {
       const call = made(c);
       calls.push(call);
-      return Promise.resolve(answer(call));
+      return Object.assign(Promise.resolve(answer(call)), { invocationId: Promise.resolve(`inv_${c.service}`) });
     },
-    invocation: (invocationId: restate.InvocationId) => ({
-      cancel: () => void cancels.push(invocationId.toString()),
-    }),
+    send: (s) => void sends.push(made(s)),
+    cancel: (invocationId) => void cancels.push(invocationId),
   };
-  return ctx as unknown as AttemptContext;
 }

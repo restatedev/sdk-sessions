@@ -1,12 +1,11 @@
-// An attempt's database: the session's database, kept in the object's state
-// (database.ts), opened as an exclusive attempt starts (a view's on its first
-// read) and saved when the handler ends; and its transactions, with the sends
-// each commits with (`tx.send`).
+// The database of one attempt (`ctx.db`, over database.ts): opened when an
+// exclusive attempt starts (a view opens it on first read) and saved when the
+// handler ends. Also transactions and their sends (`tx.send`).
 import { Buffer } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import type * as restate from '@restatedev/restate-sdk';
 import { CancelledError, serde, TerminalError } from '@restatedev/restate-sdk';
-import { millisOrDurationToMillis, type Serde } from '@restatedev/restate-sdk-core';
+import { millisOrDurationToMillis } from '@restatedev/restate-sdk-core';
 import {
   open,
   openOnVm,
@@ -20,27 +19,21 @@ import {
   type SqlValue,
   type Store,
   type ConnectionTransaction,
-  type Working,
 } from './database.ts';
-import type { Vm } from './vm.ts';
+import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
-import { apply, dropAll, ensureOf, ensuring, type Schema } from './schema.ts';
+import { apply, ensureOf, ensuring, type Schema } from './schema.ts';
 import { type Send, sendOf } from './calls.ts';
 
 export type { DatabaseReader, DatabaseWriter, Row, SqlParam, SqlValue };
 
-/**
- * The session's database, `ctx.db`, for the whole handler: each statement
- * outside {@link transaction} is its own transaction. Calls run one at a
- * time, in call order.
- */
+/** `ctx.db`. Each statement outside {@link transaction} is its own transaction. Calls run in call order. */
 export interface Database extends DatabaseWriter {
   /**
    * Run `body` as one transaction: it commits when `body` resolves, and rolls
-   * back when it rejects. It holds the database: other calls wait until it
-   * ends, and a call to the database from inside `body` is refused, as it
-   * would wait for `body`. So `body` uses the `tx` it gets, which is invalid
-   * once `body` settles.
+   * back when it rejects. Other calls wait until it ends. A call to `ctx.db`
+   * from inside `body` is refused, because it would wait for `body`: use the
+   * `tx` that `body` gets, which is invalid once `body` settles.
    */
   transaction<T>(body: (tx: Transaction) => Promise<T>): Promise<T>;
 }
@@ -49,131 +42,61 @@ export interface Database extends DatabaseWriter {
 export interface Transaction extends DatabaseWriter {
   /**
    * Sends made right after the transaction commits, and never if it rolls
-   * back. Each has the idempotency key it is given, or else one of the
-   * transaction (`transaction/<id>/<index>`), so a send an attempt makes
-   * again is dropped.
+   * back. Each has its given idempotency key, or else
+   * `transaction/<id>/<index>`, so a send that a retry makes again is dropped.
    */
   readonly send: Send;
   /**
-   * Settles, and never rejects, once another call to `ctx.db` waits for this
-   * transaction to end. A body that keeps the transaction open for more work
-   * can return when it settles, so that the other call waits for one commit
-   * and no more.
+   * Settles (never rejects) once another `ctx.db` call waits for this
+   * transaction. A body that keeps the transaction open for more work can
+   * return then, so the other call waits for one commit and no more.
    */
   readonly queued: Promise<void>;
 }
 
-/** What the session needs of the handler's context. */
-export interface SqlHost {
-  /** A shared handler's: it reads beside the exclusive one, and stores nothing. */
-  readonly shared: boolean;
-  readonly key: string;
-  /** Rejects when the attempt ends (suspended, or aborted). */
-  readonly invocationEndPromise: { readonly promise: Promise<unknown> };
-  // oxlint-disable-next-line typescript/no-explicit-any
-  readonly defaultSerde: Serde<any>;
-  request(): { readonly id: string; readonly target: { readonly service: string } };
-  get(name: string, serde: Serde<Uint8Array>, options: restate.EntryOptions): PromiseLike<Uint8Array | null>;
-  set(name: string, value: Uint8Array, serde: Serde<Uint8Array>, options: restate.EntryOptions): void;
-  clear(name: string, options: restate.EntryOptions): void;
-  /** The object's state keys. */
-  stateKeys(): PromiseLike<string[]>;
-  run(name: string, action: () => void): PromiseLike<void>;
-  /**
-   * The attempt's VM, when it has one: the addon then reads and writes the
-   * object's state as the VM's own commands, and none of it crosses into
-   * JavaScript (see `openOnVm`).
-   */
-  readonly vm?: Vm;
-  /**
-   * Whether a cancellation is owed to the handler's next await, taking it:
-   * the attempt's driver has one when a cancellation arrived that failed
-   * nothing the handler awaits. Absent where the SDK's context serves the
-   * attempt, whose own awaits fail with it.
-   */
-  readonly takeCancellation?: () => boolean;
-  /**
-   * Keeps the attempt alive while a call of the database runs: the VM's
-   * attempt has it (`driver.ts`), the SDK's context does not.
-   */
-  readonly working?: Working;
-  genericSend(send: restate.GenericSend<Uint8Array>): unknown;
-}
-
-/** What a session object gives its attempts: its schema, and a wrapper of its store (fault injection, in tests). */
+/** What a session object gives its attempts. */
 export interface ObjectConfig {
-  /** The object's own schema, which each of its databases is made by. */
   readonly schema?: Schema;
-  wrapStore?: (store: Store) => Store;
 }
 
-/** The end of an attempt, as `invocationEndPromise` rejects with it, for the requests that would otherwise wait for it. */
-class AttemptEnd {
-  private ended: Error | undefined;
-  /** The rejections of the requests waiting. */
-  private readonly waiting = new Set<(error: Error) => void>();
-  private readonly listeners = new Set<() => void>();
-
-  constructor(end: Promise<unknown>) {
-    end.catch((error: unknown) => {
-      const ended = error instanceof Error ? error : new Error(String(error));
-      this.ended = ended;
-      for (const reject of this.waiting) reject(ended);
-      this.waiting.clear();
-      for (const listener of this.listeners) listener();
-      this.listeners.clear();
-    });
-  }
-
-  /**
-   * `promise`, or a rejection once the attempt ends: an attempt that is
-   * suspended or aborted never settles what it was waiting for.
-   */
-  race<T>(promise: PromiseLike<T>): Promise<T> {
-    if (this.ended) return Promise.reject(this.ended);
-    return new Promise<T>((resolve, reject) => {
-      this.waiting.add(reject);
-      void Promise.resolve(promise)
-        .finally(() => this.waiting.delete(reject))
-        .then(resolve, reject);
-    });
-  }
-
-  /** Call `listener` when the attempt ends; the returned function cancels it. */
-  onEnd(listener: () => void): () => void {
-    if (this.ended) {
-      listener();
-      return () => {};
-    }
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
+/**
+ * `promise`, or a rejection once the attempt ends. A suspended or aborted
+ * attempt never settles what it waits for, and a session left waiting would
+ * hold its lock for the life of the process.
+ */
+function raced<T>(ended: AbortSignal, promise: PromiseLike<T>): Promise<T> {
+  if (ended.aborted) return Promise.reject(ended.reason as Error);
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(ended.reason as Error);
+    ended.addEventListener('abort', abort, { once: true });
+    void Promise.resolve(promise)
+      .finally(() => ended.removeEventListener('abort', abort))
+      .then(resolve, reject);
+  });
 }
 
-// A state command is named after its key, so that tooling can hide the
-// database's head, tail and packs by name (`dev.restate.tooling.journal.hidden.name.prefix`).
-const named = (key: string): restate.EntryOptions => ({ name: key });
+/** Call `listener` when `ended` aborts (now, if it has). The returned function removes it. */
+function onEnd(ended: AbortSignal, listener: () => void): () => void {
+  if (ended.aborted) {
+    listener();
+    return () => {};
+  }
+  ended.addEventListener('abort', listener, { once: true });
+  return () => ended.removeEventListener('abort', listener);
+}
 
-// A shared handler's reader writes nothing.
+// A view writes nothing.
 const refusedWrite = () => {
   throw new Error('a shared handler writes no state');
 };
 
-/**
- * The keys of the database `name`, apart from the object's own: each of the
- * format's keys (`v22/head`, `v22/tail/...`, `v22/manifest/...`,
- * `v22/pack/...`) as `v22/db/<name>/head`, under the format's prefix still,
- * which tooling hides, and under none of the object's database's.
- */
+/** The state key of `key` in database `name`: `v22/head` becomes `v22/db/<name>/head`, still hidden by tooling. */
 const beside = (name: string) => (key: string) => {
   const at = key.indexOf('/') + 1;
   return `${key.slice(0, at)}db/${name}/${key.slice(at)}`;
 };
 
-/**
- * The format's key of a key of the database `name` (undoes {@link beside});
- * `undefined` for any other key of the object.
- */
+/** Undoes {@link beside}. `undefined` for a key of another database. */
 const unbeside = (name: string) => (key: string) => {
   const at = key.indexOf('/') + 1;
   const prefix = `db/${name}/`;
@@ -181,66 +104,36 @@ const unbeside = (name: string) => (key: string) => {
 };
 
 /**
- * The object's state as an ordered store: `get` is a state get, `set` and
- * `clear` are state writes, which return at once and which the runtime
- * stores in order; `sync` is an empty `ctx.run`, acknowledged after the
- * commands before it. A `get` or `sync` the attempt's end leaves waiting
- * rejects, so the session that made it ends instead of holding its lock for
- * the life of the process. One the SDK cancels fails as any await does: the
- * session it ends fails its calls with the CancelledError (see `open`).
+ * The object state `store` of a test attempt, as database `dbName` sees it:
+ * keys named apart ({@link beside}), no writes in a `view`, and pending reads
+ * rejected when the attempt ends.
  */
-/**
- * The store of a database the addon keeps on the VM: it reads and writes the
- * state itself, and calls this only at a commit, through `sync`, where the
- * boundary runs what the committing transaction gave `withCommit`. Reaching
- * anything else is a bug in the addon, and says so rather than going quiet.
- */
-function commitOnly(): Store {
-  return {
-    get: servedByVm('get'),
-    set: servedByVm('set'),
-    clear: servedByVm('clear'),
-    sync: async () => {},
-  };
-}
-
-/** What a store the addon never calls does if it is called after all. */
-const servedByVm = (op: string) => () => {
-  throw new Error(`@restatedev/sessions: the VM serves the state; the store's ${op} is not called`);
-};
-
-function objectStore(ctx: SqlHost, end: AttemptEnd, dbName: string | undefined): Store {
+function objectStore(store: Store, ended: AbortSignal, view: boolean, dbName: string | undefined): Store {
   const keyOf = dbName === undefined ? (key: string) => key : beside(dbName);
-  const request = <T>(promise: PromiseLike<T>) => end.race(promise);
-  // TODO: read with protocol v8's ephemeral get, left out of the journal, once
-  // a Restate release ships v8 and the SDK lets a library make one. Restate 1.8
-  // negotiates v7 at most: a journaled get.
-  const get = async (key: string) => (await request(ctx.get(keyOf(key), serde.binary, named(keyOf(key))))) ?? undefined;
-  if (ctx.shared) return { get, set: refusedWrite, clear: refusedWrite, sync: async () => {} };
+  const get = (key: string) => raced(ended, store.get(keyOf(key)));
+  if (view) return { get, set: refusedWrite, clear: refusedWrite, sync: async () => {} };
+  const keys = store.keys?.bind(store);
   return {
     get,
-    set: (key, value) => ctx.set(keyOf(key), value, serde.binary, named(keyOf(key))),
-    clear: (key) => ctx.clear(keyOf(key), named(keyOf(key))),
-    // The database's keys, for a garbage collection.
-    keys: async () => {
-      const keys = await request(ctx.stateKeys());
-      if (dbName === undefined) return keys;
-      const own = unbeside(dbName);
-      return keys.flatMap((key) => own(key) ?? []);
-    },
-    sync: async () => {
-      await request(ctx.run('sync', () => {}));
-    },
+    set: (key, value) => store.set(keyOf(key), value),
+    clear: (key) => store.clear(keyOf(key)),
+    sync: () => raced(ended, store.sync()),
+    // For garbage collection.
+    ...(keys && {
+      keys: async () => {
+        const all = await raced(ended, keys());
+        if (dbName === undefined) return all;
+        const own = unbeside(dbName);
+        return all.flatMap((key) => own(key) ?? []);
+      },
+    }),
   };
 }
 
 /**
- * What a failed call to the session fails the handler with: an
- * {@link SqlError}, which a retry would repeat, becomes a
- * {@link TerminalError}, its `cause` the SQL error. Anything else is as for
- * any handler: a storage error, which ends the session, or the handler's own
- * (a failed request to another service, say) is retried, unless it is a
- * TerminalError itself.
+ * An {@link SqlError}, which a retry would repeat, becomes a
+ * {@link TerminalError} with the SQL error as `cause`. Other errors are
+ * retried as usual.
  */
 function handlerError(error: unknown): unknown {
   if (!(error instanceof SqlError)) return error;
@@ -249,19 +142,18 @@ function handlerError(error: unknown): unknown {
   return terminal;
 }
 
-/** `call`'s result, or the error the handler fails with (see {@link handlerError}). */
 function forHandler<T>(call: Promise<T>): Promise<T> {
   return call.catch((error: unknown) => {
     throw handlerError(error);
   });
 }
 
-/** {@link forHandler} of a call that answers with its value when it is ready: then it is the value, which only this package takes so. */
+/** {@link forHandler} for a call that may answer synchronously (only this package sees that). */
 function forHandlerNow<T>(call: T | Promise<T>): T | Promise<T> {
   return call instanceof Promise ? forHandler(call) : call;
 }
 
-/** The SQL of a transaction's body: `tx`'s, failing as {@link forHandler} does. */
+/** The SQL of a transaction body over `tx`, failing as {@link forHandler} does. */
 function forBody(tx: ConnectionTransaction): DatabaseWriter & { readonly queued: Promise<void> } {
   return {
     ...sqlOver((sql, params) => forHandlerNow(tx.queryColumnsNow(sql, params)), handlerError),
@@ -269,30 +161,26 @@ function forBody(tx: ConnectionTransaction): DatabaseWriter & { readonly queued:
   };
 }
 
-/** The connection's transaction behind a `tx` of a body, for the SQL it defers ({@link deferSql}). */
+/** The connection transaction behind a body's `tx`, for {@link deferSql}. */
 const DEFERRED = new Link<ConnectionTransaction>('deferred sql');
 
 /**
- * Have `sql` (one statement, no parameters) run just before the next call of
- * the transaction `tx`, in the same crossing of the addon: the statement and
- * its order are those of a call made now, and what it spares is the call.
- * Its failure is the next call's (or the commit's, if none comes). Returns
- * false, queuing nothing, if the transaction cannot (a `tx` of another
- * kind, or an addon without it): run the statement with `tx.execute`.
+ * Queue `sql` (one statement, no parameters) to run just before the next call
+ * on `tx`, saving one addon crossing (see `ConnectionTransaction.defer`).
+ * Returns false if `tx` cannot defer: then use `tx.execute`.
  */
 export function deferSql(tx: Transaction, sql: string): boolean {
   return DEFERRED.of(tx)?.defer(sql) ?? false;
 }
 
-/** Take back the last `sql` that {@link deferSql} queued on `tx` and no call has taken: it never runs. Whether it was taken back. */
+/** Take back the last `sql` queued by {@link deferSql} that no call has taken yet. Returns whether it did. */
 export function undeferSql(tx: Transaction, sql: string): boolean {
   return DEFERRED.of(tx)?.undefer(sql) ?? false;
 }
 
 /**
- * `connection`, opened without the SDK (`open`), as a handler's `ctx.db`:
- * for a library's tests, and tools. Its transactions send nothing, and a
- * library's schema applies to it (`Schema.ensure`).
+ * `connection` (opened without the SDK) as a `ctx.db`, for library tests and
+ * tools. Its transactions cannot send. `Schema.ensure` works on it.
  */
 export function asDatabase(connection: Connection): Database {
   const db: Database = {
@@ -302,26 +190,7 @@ export function asDatabase(connection: Connection): Database {
   return ensuring(db, (schemas) => apply(connection, schemas));
 }
 
-/** How a transaction of `ctx.db` empties the database ({@link reset}). */
-const RESET = new Link<() => Promise<void>>('reset');
-
-/**
- * Empty the key's database in `tx`, a transaction of an exclusive handler's
- * `ctx.db`: every table, view, index and trigger is dropped, the schemas are
- * applied again (the object's, and the libraries' the attempt applied), and
- * the outbox stays. It commits with `tx`: what `tx` writes after it are the
- * new database's first rows, in the same commit.
- */
-export function reset(tx: Transaction): Promise<void> {
-  const of = RESET.of(tx);
-  if (of === undefined) throw new TerminalError("reset takes a transaction of an exclusive handler's ctx.db");
-  return forHandler(of());
-}
-
-/**
- * A database that `opener` opens on its first call, as a handler's `ctx.db`
- * opens: for tests, which give each attempt one over the same state.
- */
+/** A database that `opener` opens on first use, as `ctx.db` does: for tests. */
 export function lazyDatabase(opener: () => Promise<Database>): Database {
   let opened: Promise<Database> | undefined;
   const db = () => (opened ??= opener());
@@ -341,41 +210,44 @@ export function lazyDatabase(opener: () => Promise<Database>): Database {
   });
 }
 
-/** The sends of a transaction that has no outbox: a shared handler's, or another database's. */
+/** `tx.send` where there is no outbox: in a view, or in a database other than the object database. */
 const refusedSend: Send = () => {
   throw new TerminalError("a send of a transaction is an exclusive handler's, in the object's own database");
 };
 
-// A transaction's sends commit with it, in the database's record `outbox`
-// (beside its tables, in none of them), which holds each committed
-// transaction's sends until they are stored. They are made with its commit
-// (see `Attempt.transaction`); a later open makes again those still in the outbox,
-// with the same idempotency keys (`transaction/<id>/<index>`, with a random
-// id of the transaction), so making them again is dropped. Restate keeps an attempt's commands in the
-// order they were made, so a send made before a commit is stored whenever the
-// commit is: the next commit leaves the sends this attempt made out of the
-// outbox, and so does the end of the attempt.
+// The transactional outbox (`tx.send`). A transaction's sends are stored in
+// the database record `outbox` (outside any table), in the same commit as its
+// writes. The commit makes them right after its writes and before it waits
+// for the ack (`withCommit`). Restate stores the commands of an attempt in
+// order: the sends are stored only if the commit is, whatever fails the wait
+// comes after them, and a later commit is stored only after them, so it may
+// drop them from the outbox. Each send has the idempotency key
+// `transaction/<random id>/<index>` unless it has its own, so a repeat is
+// dropped. After a crash, the next open makes the sends still in the outbox.
+// A second commit empties the outbox before `transaction` resolves, and so
+// does the end of the attempt. Sends left there until the handler ends would
+// be made again by an attempt that resumes a long wait (an approval), after
+// the idempotency retention that drops repeats.
 
-/** A send, but its parameter, as it is stored. */
+/** A send as stored, without its parameter. */
 type StoredSend = Omit<restate.GenericSend<unknown>, 'parameter' | 'inputSerde' | 'delay'> & {
-  /** Its delay, in milliseconds. */
+  /** In milliseconds. */
   delay?: number;
-  /** When a delayed send is due (epoch ms): one made again waits only what remains. */
+  /** When a delayed send is due (epoch ms). A send made again waits only for what remains. */
   due?: number;
 };
 
-/** The sends of a committed transaction, in the outbox. */
+/** The sends of one committed transaction, in the outbox. */
 interface Outgoing {
-  /** The transaction's random id. */
+  /** Random; part of each idempotency key. */
   id: string;
-  /** Each send, its parameter in base64. */
+  /** Parameters in base64. */
   sends: (StoredSend & { parameter: string })[];
 }
 
-/** The database's record of the outbox. */
 const OUTBOX = 'outbox';
 
-/** The outbox as its record: none is empty, as a record never set reads. */
+/** An empty outbox is an empty record, which is how a record never set reads. */
 function encodeOutbox(outbox: Outgoing[]): Uint8Array {
   return outbox.length === 0 ? new Uint8Array() : new TextEncoder().encode(JSON.stringify(outbox));
 }
@@ -396,68 +268,15 @@ function storedSend(send: restate.GenericSend<unknown>): Outgoing['sends'][numbe
 /** How a handler ended. */
 type Outcome<T> = { value: T } | { error: unknown };
 
-/** The attempt of a `ctx.db`: for {@link database}. */
+/** The attempt behind a `ctx.db`, for {@link database}. */
 const ATTEMPT = new Link<Attempt>('database');
 
-/** A write that rides the next commit of a database, in that commit's transaction. */
-type Rider = (tx: Transaction) => Promise<void>;
-
-/** A pending {@link Rider}, and whether it may not wait for a commit that is not under way. */
-interface Pending {
-  write: Rider;
-  urgent: boolean;
-}
-
-/**
- * Have `write` run in the next transaction of `db` that commits, before its
- * commit, rather than commit on its own: for bookkeeping that must be stored
- * with the next write, not before it. A write by `db.execute` outside a
- * transaction, made while a rider is pending, is that transaction; a read
- * (`get`, `values`, `query`) is not, and writes nothing. A transaction that
- * rolls back leaves the rider pending, and so does one that ends the handler
- * before it commits: {@link flushRiders} writes what is left.
- *
- * A database has one rider per `slot`: a later one replaces the earlier, and
- * `undefined` clears it. A rider registered while a commit that runs the
- * earlier one is under way is for the commit after. Returns false, registering
- * nothing, for a database that cannot (a view's, another kind of
- * `Database`): the caller writes at once.
- *
- * An `urgent` rider waits only for a transaction that is under way: if none
- * is at the end of the macrotask it was registered in (or of the one in which
- * a transaction ended and left it pending), it is written in a transaction of
- * its own. A transaction that is held open (a batch of commits) is under way,
- * and writes it when it commits. A write of its own that fails is not
- * retried and raises nothing: the rider stays pending for the next commit or
- * {@link flushRiders}. A rider that replaces an urgent one stays urgent.
- */
-export function rideCommit(
-  db: Database,
-  slot: string,
-  write: Rider | undefined,
-  { urgent = false }: { urgent?: boolean } = {},
-): boolean {
-  return ATTEMPT.of(db)?.ride(slot, write, urgent) ?? false;
-}
-
-/**
- * Write what is pending ({@link rideCommit}) in a transaction of its own, and resolve once it is stored. A
- * transaction under way that commits first writes it, and this commits nothing; one that rolls back leaves
- * it, and this writes it. Nothing, if nothing is pending.
- */
-export async function flushRiders(db: Database): Promise<void> {
-  await ATTEMPT.of(db)?.flushRiders();
-}
-
-// A database's name (`database`).
 const DATABASE_NAME = /^[\w.-]{1,64}$/;
 
 /**
- * The database `name` of the key, apart from the object's own (`ctx.db`, of
- * the attempt whose session `db` is): for a library whose tables must be
- * alone in their database, such as OpenCode's. It opens on its first use,
- * and ends with the attempt, as `ctx.db` does. A name is 1 to 64 letters,
- * digits, `_`, `-` or `.`.
+ * The key's database `name`, separate from `ctx.db` (`db`): for a library
+ * whose tables must be alone, such as OpenCode. It opens on first use and
+ * ends with the attempt. A name is 1 to 64 letters, digits, `_`, `-` or `.`.
  */
 export function database(db: Database, name: string): Database {
   if (!DATABASE_NAME.test(name)) throw new TerminalError(`database: ${JSON.stringify(name)} is not a database name`);
@@ -466,7 +285,7 @@ export function database(db: Database, name: string): Database {
   return attempt.database(name);
 }
 
-/** The sends of one transaction, as its body makes them (`tx.send`), until it ends. */
+/** The sends a transaction body makes (`tx.send`), until the body ends. */
 class Sends {
   private readonly sends: Outgoing['sends'] = [];
   private open = true;
@@ -475,7 +294,7 @@ class Sends {
     this.sends.push(storedSend(send));
   });
 
-  /** The body ended: the transaction's sends, if it made any, their delays counted from now. */
+  /** The body ended: its sends, if any, with delays counted from now. */
   close(): Outgoing | undefined {
     this.open = false;
     if (this.sends.length === 0) return undefined;
@@ -486,25 +305,23 @@ class Sends {
 }
 
 /**
- * One session of an attempt's database, from its open on. A failure ends it:
- * its open's, or a request's since. It closes as the attempt ends, unless the
- * attempt ends it first ({@link end}).
+ * One session of the attempt database. A failed open or a failed request ends
+ * it. It closes when the attempt ends, unless {@link end} was called first.
  */
 class Session {
   readonly ready: Promise<Connection>;
-  /** A call failed on it once a failure ended it: the next call opens another. */
+  /** Set by the call that fails on an ended session: the next call opens a new one. */
   retired = false;
   private connection: Connection | undefined;
-  /** Its connection, once its open settled. */
   get opened(): Connection | undefined {
     return this.connection;
   }
   private failed = false;
   private release: () => void = () => {};
 
-  constructor(ready: Promise<Connection>, end: AttemptEnd) {
+  constructor(ready: Promise<Connection>, ended: AbortSignal) {
     this.ready = ready;
-    void this.track(end);
+    void this.track(ended);
   }
 
   /** Whether a failure ended it. */
@@ -512,28 +329,25 @@ class Session {
     return this.failed || this.connection?.isUsable() === false;
   }
 
-  /** Its connection, or none if the open failed; the attempt's end no longer closes it. */
+  /** The connection (none if the open failed). After this, the end of the attempt does not close it. */
   async end(): Promise<Connection | undefined> {
     const db = await this.ready.catch(() => undefined);
     this.release();
     return db;
   }
 
-  /** Close it now. */
   close(): void {
     void this.end()
       .then((db) => db?.close())
       .catch(() => {});
   }
 
-  private async track(end: AttemptEnd) {
+  private async track(ended: AbortSignal) {
     try {
       const db = await this.ready;
       this.connection = db;
-      // A handler still waiting for something else when the attempt ends (a
-      // model request, say) keeps the session no longer: it closes once no
-      // statement runs, and the handler's later calls fail.
-      this.release = end.onEnd(() => void db.close().catch(() => {}));
+      // When the attempt ends, the session closes once no statement runs, and later calls fail.
+      this.release = onEnd(ended, () => void db.close().catch(() => {}));
     } catch {
       this.failed = true;
     }
@@ -541,155 +355,78 @@ class Session {
 }
 
 /**
- * An attempt's SQL session: opened on its first use, or as an exclusive
- * attempt starts ({@link openNow}), shared by everything the handler does,
- * and saved when the handler ends ({@link end}). With `name`, of the key's
- * database `name` ({@link database}), which has neither the object's schema
- * nor an outbox.
+ * The SQL session of an attempt, shared by everything the handler does. With
+ * `name`, it is the key's database `name` ({@link database}), which has no
+ * object schema and no outbox.
  */
 export class Attempt {
-  /** `ctx.db`. */
   readonly db: Database;
-  private readonly ctx: SqlHost;
-  /** Its object's: the key's other databases share its store's wrapper, and have none of its schema. */
+  private readonly host: AttemptHost;
+  private readonly view: boolean;
   private readonly config: ObjectConfig;
   private readonly name: string | undefined;
-  /** Whether it is the object's own database of an exclusive handler: the one with an outbox. */
+  /** Only the object database of an exclusive handler has an outbox. */
   private readonly hasOutbox: boolean;
-  /** The key's other databases this attempt opened, by name. */
   private readonly databases = new Map<string, Attempt>();
-  /** The session, from its first use on. */
   private session: Session | undefined;
-  /** The calls made on the session that have not reached its connection yet: see {@link call}. */
+  /** Calls that have not reached the connection yet: see {@link callNow}. */
   private unhanded = 0;
-  /** The ids of the outbox's transactions this attempt made the sends of. */
+  /** Ids of the outbox transactions whose sends this attempt made. */
   private readonly made = new Set<string>();
-  /** The writes that ride the next commit, by slot ({@link rideCommit}). */
-  private readonly riders = new Map<string, Pending>();
-  /** The transactions asked for and not finished: one that is under way writes the riders. */
-  private active = 0;
-  /** The macrotask at the end of which an urgent rider is written alone, if one is set. */
-  private urgentTimer: NodeJS.Immediate | undefined;
-  /** The schemas this attempt's database has all the steps of. */
+  /** Schemas applied in this session. A view applies them only in its session. */
   private readonly ensured = new Map<string, Schema>();
   private ended = false;
 
-  constructor(ctx: SqlHost, config: ObjectConfig = {}, name?: string) {
-    this.ctx = ctx;
+  constructor(host: AttemptHost, view: boolean, config: ObjectConfig = {}, name?: string) {
+    this.host = host;
+    this.view = view;
     this.config = config;
     this.name = name;
-    this.hasOutbox = !ctx.shared && name === undefined;
+    this.hasOutbox = !view && name === undefined;
     const base = sqlOver(
       (sql, params) => this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params))),
       handlerError,
     );
     this.db = {
       ...base,
-      // A write while a rider is pending is the transaction it rides.
-      execute: (statement, params) =>
-        this.riders.size > 0
-          ? this.asked(() => this.transaction((tx) => tx.execute(statement, params)))
-          : base.execute(statement, params),
       transaction: (body) => this.asked(() => this.transaction(body)),
     };
     ensuring(this.db, (schemas) => this.asked(() => this.call((db) => this.ensureSchemas(db, schemas))));
     ATTEMPT.on(this.db, this);
   }
 
-  /** The key's database `name`, in this attempt: see {@link database}. */
+  /** See {@link database}. */
   database(name: string): Database {
     if (this.ended) throw new Error('the handler has ended: its SQL session is closed');
     let other = this.databases.get(name);
-    if (other === undefined) this.databases.set(name, (other = new Attempt(this.ctx, this.config, name)));
+    if (other === undefined) this.databases.set(name, (other = new Attempt(this.host, this.view, this.config, name)));
     return other.db;
   }
 
-  /** {@link rideCommit}. */
-  ride(slot: string, write: Rider | undefined, urgent: boolean): boolean {
-    if (this.ctx.shared || this.ended) return false;
-    if (write === undefined) this.riders.delete(slot);
-    else {
-      this.riders.set(slot, { write, urgent: urgent || (this.riders.get(slot)?.urgent ?? false) });
-      this.arm();
-    }
-    return true;
-  }
-
-  /** Have the urgent riders written at the end of this macrotask, if any is pending and none is set. */
-  private arm() {
-    if (this.urgentTimer !== undefined || this.ended) return;
-    if (![...this.riders.values()].some((r) => r.urgent)) return;
-    this.urgentTimer = setImmediate(() => {
-      this.urgentTimer = undefined;
-      // A transaction under way writes them, or re-arms as it ends.
-      if (this.ended || this.active > 0) return;
-      // A failure leaves them pending, for the next commit or the flush, and is not tried again by a timer. After a
-      // success, one that came while it committed (its own timer found it under way) is set now.
-      this.transaction(async () => {}, false).then(
-        () => this.arm(),
-        () => {},
-      );
-    });
-  }
-
-  /** {@link flushRiders}, as a transaction of `db`: its commit writes them. */
-  async flushRiders() {
-    if (this.riders.size === 0) return;
-    // Queued behind a transaction under way, which writes them as it commits: then there is nothing to write,
-    // and this one rolls back, which commits nothing.
-    let nothing = false;
-    try {
-      await this.db.transaction(async () => {
-        if (this.riders.size > 0) return;
-        nothing = true;
-        throw new Error('no rider is pending');
-      });
-    } catch (error) {
-      if (!nothing) throw error;
-    }
-  }
-
   /**
-   * `call`, which the handler asked for, unless a cancellation is owed to
-   * it: then the call fails with the cancellation, and does nothing.
-   *
-   * This is where the database delivers a cancellation, and the only place.
-   * What the handler asks for passes through here; what the session does for
-   * itself does not — the open, the object's schema, the sends a crashed
-   * attempt left unmade, emptying the outbox after a commit — and a
-   * cancellation that failed one of those would be delivered to nobody, or
-   * would report a transaction as cancelled after it committed. And it is
-   * before the call issues anything, so a call that fails with
-   * `CancelledError` wrote nothing and sent nothing: a call already under way
-   * when the cancellation arrives runs to its end, and the cancellation goes
-   * to what the handler awaits next.
+   * Fail with an owed cancellation before anything runs (see stop.ts). Only
+   * handler calls pass here: failing the session's own work (the open, sends
+   * a crash left, emptying the outbox) would deliver the cancellation to
+   * nobody, or report a committed transaction as cancelled.
    */
   private asked<T>(call: () => Promise<T>): Promise<T> {
-    if (this.ctx.takeCancellation?.()) return Promise.reject(new CancelledError());
+    if (this.host.stop.take()) return Promise.reject(new CancelledError());
     return call();
   }
 
-  /** {@link asked} for a call that answers with its value when it is ready ({@link callNow}). */
+  /** {@link asked} for a call that may answer synchronously ({@link callNow}). */
   private askedNow<T>(call: () => T | Promise<T>): T | Promise<T> {
-    if (this.ctx.takeCancellation?.()) return Promise.reject(new CancelledError());
+    if (this.host.stop.take()) return Promise.reject(new CancelledError());
     return call();
   }
 
-  /**
-   * Open the session now, as the attempt starts, rather than on its first
-   * call: the open makes the sends a crashed attempt committed and left
-   * unmade, which must not wait for a handler that uses the database.
-   */
+  /** Open when the attempt starts: the sends a crash left must not wait until the handler uses the database. */
   openNow() {
     if (this.hasOutbox && this.session === undefined) this.current().ready.catch(() => {});
   }
 
-  /**
-   * The handler ended with `outcome`: the key's other databases end, then
-   * this one ({@link endSession}).
-   */
+  /** The handler ended with `outcome`. The key's other databases end first, as the handler left them. */
   async end<T>(outcome: Outcome<T>): Promise<T> {
-    // The key's other databases end first, as the handler left them.
     const databases = await Promise.allSettled([...this.databases.values()].map((d) => d.end({ value: undefined })));
     const value = await this.endSession(outcome);
     const failed = databases.find((d) => d.status === 'rejected');
@@ -697,64 +434,31 @@ export class Attempt {
     return value;
   }
 
-  /**
-   * `body` as one transaction. In the object's own database of an exclusive
-   * handler, its sends commit with it, in the outbox, and are made with its
-   * commit, right after its writes and before it waits for anything
-   * (`withCommit`): Restate stores an attempt's commands in order, so they
-   * are stored only if the commit is, and whatever fails the commit's wait
-   * (the attempt's end, say) comes after them. A second commit empties the outbox
-   * before `transaction` resolves: left until the handler's end, they would
-   * be made again by an attempt that resumes a long wait (an approval), past
-   * the idempotency retention that drops a repeat.
-   */
-  private async transaction<T>(body: (tx: Transaction) => Promise<T>, rearm = true): Promise<T> {
-    this.active++;
-    try {
-      return await this.transacted(body);
-    } finally {
-      this.active--;
-      // What it left pending (it rolled back, or the rider came after it ran them) is for the end of this macrotask.
-      if (rearm) this.arm();
-    }
-  }
-
-  private async transacted<T>(body: (tx: Transaction) => Promise<T>): Promise<T> {
+  /** `body` as one transaction, with its sends in the outbox (see the outbox block above). */
+  private async transaction<T>(body: (tx: Transaction) => Promise<T>): Promise<T> {
     let outgoing: Outgoing | undefined;
-    // The riders this transaction wrote: pending until it has committed.
-    let rode: [string, Pending][] = [];
     const value = await this.call((db) =>
       db.transaction(async (handle) => {
         const sends = this.hasOutbox ? new Sends() : undefined;
         const tx: Transaction = { ...forBody(handle), send: sends?.send ?? refusedSend };
-        // A view's writes stay in its session: it has nothing to reset.
         DEFERRED.on(tx, handle);
-        if (!this.ctx.shared) RESET.on(tx, () => this.reset(handle));
         let result: T;
         try {
           result = await body(tx);
         } finally {
           outgoing = sends?.close();
         }
-        // After the body, which may have registered one (a transaction held open for more work), and before the commit.
-        if (this.riders.size > 0) {
-          rode = [...this.riders];
-          for (const [, { write }] of rode) await write(tx);
-        }
         if (this.hasOutbox) await this.commitOutbox(handle, outgoing);
         return result;
       }),
     );
-    // One registered since is for the next commit.
-    for (const [slot, pending] of rode) if (this.riders.get(slot) === pending) this.riders.delete(slot);
     if (outgoing !== undefined) await this.call((db) => this.flush(db));
     return value;
   }
 
   /**
-   * Commit with `handle` the outbox as committed, but the sends stored since,
-   * and with `outgoing`, which the commit makes. Unchanged, it is not
-   * written again.
+   * Write the outbox with the commit of `handle`: the committed outbox minus
+   * the sends already stored, plus `outgoing`, which the commit makes.
    */
   private async commitOutbox(handle: ConnectionTransaction, outgoing: Outgoing | undefined) {
     const outbox = await this.unstored(handle);
@@ -766,11 +470,9 @@ export class Attempt {
   }
 
   /**
-   * `call` on the session, opening it on the first; its failure as the
-   * handler fails with it. The call that fails on a session that a failure
-   * ended is its last: the next opens another, which reads what is stored.
-   * So the failure of an open made as the attempt started goes to the first
-   * call, as it would had that call opened it.
+   * Run `call`, opening the session on first use. A call that fails on an
+   * ended session retires it, and the next call opens a new one. So a failed
+   * open at attempt start fails the first call.
    */
   private async call<T>(call: (db: Connection) => Promise<T>): Promise<T> {
     const session = this.current();
@@ -793,11 +495,8 @@ export class Attempt {
   }
 
   /**
-   * {@link call} for a call that answers with its value when it is ready: it
-   * is the value, without a promise, which only this package takes so. That
-   * is for a session that is open, and with no call before it still to reach
-   * the connection (a call made before it, which waits for the session, must
-   * run first): anything else is {@link call}.
+   * {@link call} that may return the value synchronously: only for an open
+   * session with no earlier call still waiting to reach the connection.
    */
   private callNow<T>(call: (db: Connection) => T | Promise<T>): T | Promise<T> {
     const session = this.session;
@@ -805,7 +504,7 @@ export class Attempt {
     if (this.unhanded > 0 || session === undefined || db === undefined || session.retired || this.ended) {
       return this.call(async (connection) => call(connection));
     }
-    // As `call` fails: a session that a failure ended is retired by the call that fails on it.
+    // As in `call`, the failing call retires a session that a failure ended.
     const failure = (error: unknown): unknown => {
       if (session.ended) session.retired = true;
       return handlerError(error);
@@ -823,7 +522,7 @@ export class Attempt {
       : result;
   }
 
-  /** The session, opening one if there is none, or the one there is was retired. */
+  /** The session, opening a new one if there is none or it was retired. */
   private current(): Session {
     if (this.ended) throw new Error('the handler has ended: its SQL session is closed');
     if (this.session?.retired) this.session.close();
@@ -832,45 +531,35 @@ export class Attempt {
   }
 
   private open(): Session {
-    const end = new AttemptEnd(this.ctx.invocationEndPromise.promise);
-    return new Session(this.start(end), end);
+    // A view applies schema steps only in its session, so a new session lacks them.
+    this.ensured.clear();
+    const ended = this.host.request.attemptCompletedSignal;
+    return new Session(this.start(ended), ended);
   }
 
-  private async start(end: AttemptEnd): Promise<Connection> {
-    const ctx = this.ctx;
-    // The page cache's: the key escaped, so that no key reads as another's
-    // database (a name has no `/`).
-    const key = `${ctx.request().target.service}/${encodeURIComponent(ctx.key)}`;
+  private async start(ended: AbortSignal): Promise<Connection> {
+    const { host, view } = this;
+    // Escaped so that no key reads as another key's database (a name has no `/`).
+    const key = `${host.request.target.service}/${encodeURIComponent(host.key)}`;
     const namespace = this.name === undefined ? key : `${key}/${this.name}`;
-    const wrap = this.config.wrapStore;
-    // With a VM, the addon reads and writes the state itself and nothing of
-    // the store crosses into JavaScript. A wrapper (fault injection, through
-    // `withStoreWrapper`) would then have nothing to wrap, and using the
-    // JavaScript store instead would quietly test the other path: the tests
-    // that wrap give their attempts no VM, so this says so rather than
-    // choosing for them.
-    if (ctx.vm !== undefined && wrap !== undefined) {
-      throw new TerminalError(
-        'withStoreWrapper wraps the store of an attempt served by the SDK; an attempt on the VM has none to wrap',
-      );
-    }
-    const onVm = ctx.vm !== undefined;
-    const object = onVm ? commitOnly() : objectStore(ctx, end, this.name);
-    const db = onVm
-      ? await openOnVm(namespace, object, ctx.vm, { name: this.name, reader: ctx.shared, working: ctx.working })
-      : await open(namespace, wrap ? wrap(object) : object, { reader: ctx.shared });
+    // With a VM, the addon reads and writes the state itself, and no store call crosses into JavaScript.
+    const keepAlive = <T>(fn: () => T | Promise<T>) => host.stop.keepAlive(fn);
+    let db: Connection;
+    if (host.vm !== undefined) db = await openOnVm(namespace, host.vm, { name: this.name, reader: view, keepAlive });
+    else if (host.store !== undefined)
+      db = await open(namespace, objectStore(host.store, ended, view, this.name), { reader: view });
+    else throw new Error('@restatedev/sessions: an attempt has a VM or a store');
     try {
-      // A view writes nothing: a write fails, rather than vanish with the attempt.
-      if (ctx.shared) await db.execute('PRAGMA query_only = 1');
+      // A write in a view fails instead of vanishing with the attempt.
+      if (view) await db.execute('PRAGMA query_only = 1');
       if (this.hasOutbox) {
-        // What a crash left unmade; an open again in this attempt finds what
-        // this attempt made, stored before it, as made.
+        // Make the sends a crash left. A reopen in this attempt skips the sends it already made.
         const left = decodeOutbox(await db.record(OUTBOX));
         for (const outgoing of left) if (!this.made.has(outgoing.id)) this.make(outgoing, true);
-        // Emptied at once, as a transaction's own sends are (see `transaction`).
+        // Emptied immediately, as after a transaction (see the outbox block).
         if (left.length > 0) await this.flush(db);
       }
-      // A view's too, whose writes are never stored: a key never written reads as empty tables.
+      // Also in a view, which never stores the steps: a key never written reads as empty tables.
       const own = this.ownSchema();
       if (own) await this.ensureSchemas(db, [own]);
     } catch (error) {
@@ -881,16 +570,12 @@ export class Attempt {
   }
 
   /**
-   * End the session, then settle as the handler did: an SQL error that
-   * escaped it becomes terminal. The handler's error stands: what it
-   * committed is stored, and an outbox left full is made by the next open.
-   * A failure to end the session fails a handler that succeeded, which a
-   * retry then ends (a transaction it left open, say).
+   * End the session, then settle as the handler did. The handler's error wins
+   * (its commits are stored). A failure to end the session fails a handler
+   * that succeeded (for example, one that left a transaction open).
    */
   private async endSession<T>(outcome: Outcome<T>): Promise<T> {
     this.ended = true;
-    if (this.urgentTimer !== undefined) clearImmediate(this.urgentTimer);
-    this.urgentTimer = undefined;
     const failed = await this.close().then(
       () => undefined,
       (error: unknown) => ({ error }),
@@ -901,19 +586,16 @@ export class Attempt {
   }
 
   /**
-   * Close the session as the attempt ends. A view's closes: it read the
-   * snapshot it opened on, and one that outlived 16 commits failed its read
-   * ("is gone"), which is retried. Another is saved, its outbox emptied. One
-   * that a failure ended closes, and the object's own database is opened
-   * again and saved: it may hold sends unmade (a crash left them, and this
-   * attempt's open failed) or made and not emptied (the commit's wait
-   * failed), and no attempt may follow this one (a cancelled invocation's),
-   * nor the key's next invocation come within the idempotency retention.
+   * Close the session. A view only closes. Otherwise the outbox is emptied and
+   * the session saved. If a failure ended the session, the object database is
+   * opened again, to make the sends a crash left and empty the outbox: no retry
+   * may follow (a cancelled invocation), and the next invocation may come after
+   * the idempotency retention.
    */
   private async close(): Promise<void> {
     if (this.session === undefined) return;
     const db = await this.session.end();
-    if (this.ctx.shared) return db?.close();
+    if (this.view) return db?.close();
     if (db?.isUsable()) return this.save(db);
     await db?.close().catch(() => {});
     if (!this.hasOutbox) return;
@@ -925,7 +607,7 @@ export class Attempt {
     }
   }
 
-  /** Empty the outbox and save the session, which closes if that fails. */
+  /** Empty the outbox and save the session. The session closes if that fails. */
   private async save(db: Connection) {
     try {
       if (this.hasOutbox) await this.flush(db);
@@ -936,32 +618,25 @@ export class Attempt {
     }
   }
 
-  /** The object's schema, which the key's other databases have none of. */
+  /** The object schema. The key's other databases do not get it. */
   private ownSchema(): Schema | undefined {
     return this.name === undefined ? this.config.schema : undefined;
   }
 
-  /** Empty the database in the transaction `handle` ({@link reset}), and apply the schemas this attempt applied again. */
-  private async reset(handle: ConnectionTransaction) {
-    const own = this.ownSchema();
-    const schemas = [...(own ? [own] : []), ...[...this.ensured.values()].filter((s) => s !== own)];
-    await dropAll(handle, schemas);
-  }
-
-  /** Apply the steps of `schemas` that the database lacks, each schema once per attempt. */
+  /** Apply the steps of `schemas` that the database lacks, each schema once per session. */
   private async ensureSchemas(db: Connection, schemas: readonly Schema[]) {
     const lacking = schemas.filter((s) => !this.ensured.has(s.name));
     if (lacking.length === 0) return;
-    await apply(db, lacking, { reader: this.ctx.shared });
+    await apply(db, lacking, { reader: this.view });
     for (const s of lacking) this.ensured.set(s.name, s);
   }
 
-  /** Make the sends of a committed transaction: each with an idempotency key of the transaction (or its own), so that making them again is dropped. */
+  /** Make the sends of a committed transaction. Each idempotency key makes a repeat a no-op. */
   private make({ id, sends }: Outgoing, again = false) {
     sends.forEach(({ parameter, due, delay, ...send }, index) => {
-      this.ctx.genericSend({
+      this.host.send({
         ...send,
-        // Made again, a delayed send waits only what remains of its delay.
+        // Made again after a crash, a delayed send waits only for the rest of its delay.
         ...(delay !== undefined ? { delay: again && due !== undefined ? Math.max(0, due - Date.now()) : delay } : {}),
         parameter: new Uint8Array(Buffer.from(parameter, 'base64')),
         inputSerde: serde.binary,
@@ -971,30 +646,15 @@ export class Attempt {
     this.made.add(id);
   }
 
-  /** The outbox as committed, but the transactions this attempt made the sends of: a commit made after them stores them first. */
+  /** The committed outbox minus the sends this attempt made: any later commit stores those first. */
   private async unstored(db: Connection | ConnectionTransaction): Promise<Outgoing[]> {
     return decodeOutbox(await db.record(OUTBOX)).filter(({ id }) => !this.made.has(id));
   }
 
-  /**
-   * Empty the outbox, so that a later open does not make its sends again: a
-   * commit after them, which stores them first.
-   */
+  /** Empty the outbox with a commit after its sends, so a later open does not make them again. */
   private async flush(db: Connection) {
     if ((await db.record(OUTBOX)).length === 0) return;
-    // Read in the transaction that writes it: one that committed sends since
-    // the read above keeps them.
+    // Read again inside the transaction: sends committed since the read above stay.
     await db.transaction(async (tx) => tx.setRecord(OUTBOX, encodeOutbox(await this.unstored(tx))));
   }
-}
-
-/** Run `handler`, then end `attempt`'s SQL session, if it opened one (see {@link Attempt.end}). */
-export async function withAttempt<T>(handler: () => Promise<T>, attempt: Attempt): Promise<T> {
-  let outcome: Outcome<T>;
-  try {
-    outcome = { value: await handler() };
-  } catch (error) {
-    outcome = { error };
-  }
-  return attempt.end(outcome);
 }

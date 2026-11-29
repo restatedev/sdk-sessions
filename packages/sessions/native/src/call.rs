@@ -1,9 +1,9 @@
-//! How a call from JavaScript into the addon is answered ([`answer`]): its
-//! value when it is ready at once, polled here on the JavaScript thread,
-//! otherwise a promise that the runtime settles ([`hand_over`]).
-// What needs Node.js to run (`answer` and `hand_over`, which are given an `Env`)
-// is not built for the tests, which cannot link to it (see `lib.rs`); what it
-// decides is the rest, and is tested.
+//! How a call from JavaScript into the addon is answered ([`answer`]): with its
+//! value if the first poll on the JavaScript thread finishes it, else with a
+//! promise that the runtime settles ([`hand_over`]).
+// The parts that need Node.js (`answer`, `hand_over`) are not built for tests,
+// which cannot link to it (see `lib.rs`); the logic they use is tested.
+#[cfg(not(test))]
 use napi::JsDeferred;
 use napi::bindgen_prelude::*;
 use std::marker::PhantomData;
@@ -11,20 +11,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
-/// `call`'s value if it is ready at once, polled here on the JavaScript
-/// thread; else a promise of it, as it goes on in the runtime
-/// ([`hand_over`]). Ready, a call spares a task and a thread-safe function:
-/// what a call to the addon costs otherwise, several times the work of a
-/// call that needs nothing from the runtime.
-///
-/// A call that fails when it is ready throws, as the addon's own functions
-/// do; one that fails after it was handed over rejects. A call that panics
-/// fails the same way in both ([`panicked`]).
+/// The value of `call` if the first poll finishes it, which saves a task and a
+/// thread-safe function; else a promise, as the call continues on the runtime
+/// ([`hand_over`]). A ready failure throws; a later one rejects.
 #[cfg(not(test))]
 pub(crate) fn answer<'env, T>(
     env: &'env Env,
-    call: impl Future<Output = Result<T>> + Send + 'static,
-) -> Result<Either<T, PromiseRaw<'env, T>>>
+    call: impl Future<Output = Result<T, Code>> + Send + 'static,
+) -> Result<Either<T, PromiseRaw<'env, T>>, Code>
 where
     T: ToNapiValue + Send + 'static,
 {
@@ -35,17 +29,10 @@ where
     }
 }
 
-/// Poll `call` once, here, in the runtime's context: a call that reads a pack
-/// in the object store makes its request here, and the request (reqwest's)
-/// takes its connection and its timers from the current runtime.
-///
-/// A panic of the call is its error. It must not unwind out of the napi
-/// function that called this: a `#[napi]` method has no `catch_unwind` unless
-/// it asks for one, and a panic out of it aborts the process. The call is
-/// dropped by the caller, which abandons its session as any call dropped
-/// part way is ([`sql::Database`]).
-///
-/// [`sql::Database`]: restate_sdk_shared_core::sql::Database
+/// Poll `call` once, inside the runtime context: an object store read starts
+/// its reqwest request here, which takes its connection and timers from the
+/// current runtime. A panic becomes the error: unwinding out of a `#[napi]`
+/// method aborts the process.
 fn poll_here<T, E: Failure>(
     call: Pin<&mut impl Future<Output = std::result::Result<T, E>>>,
 ) -> Poll<std::result::Result<T, E>> {
@@ -55,33 +42,27 @@ fn poll_here<T, E: Failure>(
     polled.unwrap_or_else(|payload| Poll::Ready(Err(panicked(payload))))
 }
 
-/// A promise of `call`'s value: the call is spawned once, on the runtime, and
-/// the task that runs it settles the promise, from its own thread, with the
-/// value or the error. `call` may have been polled already ([`answer`]): it
-/// continues where it stopped. It is not awaited by a task of its own, as the
-/// runtime's own bridge of a future to a promise does: SQL that the runtime
-/// runs is not handed on again, as it is in a task already.
-///
-/// The promise settles whatever becomes of the task ([`finish`]).
+/// A promise of the value of `call`, spawned once on the runtime, whose task
+/// settles the promise whatever becomes of it ([`finish`]). A call that was
+/// polled already ([`answer`]) continues where it stopped. No second task
+/// awaits it, as the runtime future-to-promise bridge would add.
 #[cfg(not(test))]
-fn hand_over<'env, T>(
+pub(crate) fn hand_over<'env, T>(
     env: &'env Env,
-    call: impl Future<Output = Result<T>> + Send + 'static,
-) -> Result<PromiseRaw<'env, T>>
+    call: impl Future<Output = Result<T, Code>> + Send + 'static,
+) -> Result<PromiseRaw<'env, T>, Code>
 where
     T: ToNapiValue + Send + 'static,
 {
     use napi::JsValue;
-    let (deferred, promise) = env.create_deferred::<T, Resolver<T>>()?;
+    let (deferred, promise) = env.create_deferred::<T, Resolver<T>>().map_err(coded)?;
     let task = finish(call, Settle(Some(deferred), PhantomData));
-    // A runtime that cannot take the task panics, and drops the task, which
-    // rejects the promise: nothing more to do with the panic.
+    // A runtime that cannot take the task panics and drops it, which rejects the promise.
     drop(catch_unwind(AssertUnwindSafe(|| spawn(task))));
     Ok(PromiseRaw::new(env.raw(), promise.raw()))
 }
 
-/// Run `call` to its end and settle its promise with the result. A call that
-/// panics rejects it with the panic's message.
+/// Run `call` to its end and settle its promise. A panic rejects it with the message.
 async fn finish<T, E: Failure>(
     call: impl Future<Output = std::result::Result<T, E>>,
     mut settle: Settle<T, E, impl Settled<T, E>>,
@@ -99,7 +80,6 @@ async fn finish<T, E: Failure>(
     }
 }
 
-/// The error of a call that panicked: the message of its panic.
 fn panicked<E: Failure>(payload: Box<dyn std::any::Any + Send>) -> E {
     let message = match payload.downcast::<&str>() {
         Ok(message) => (*message).to_owned(),
@@ -111,16 +91,48 @@ fn panicked<E: Failure>(payload: Box<dyn std::any::Any + Send>) -> E {
     E::failed(message)
 }
 
-/// The error of a call that the addon itself fails: the type the calls fail
-/// with, so that what decides it can be tested without a Node.js to link to.
+/// The error type of the calls, abstract so that the logic can be tested without Node.js.
 trait Failure {
     fn failed(message: String) -> Self;
 }
 
-impl Failure for Error {
+#[cfg(not(test))]
+impl Failure for Error<Code> {
     fn failed(message: String) -> Self {
-        Error::new(Status::GenericFailure, message)
+        Error::new(Code::Status(Status::GenericFailure), message)
     }
+}
+
+/// The `code` of an addon error: a napi status, or a kind that `src/` tells
+/// apart by this code, never by the text (which can hold anything).
+#[cfg(not(test))]
+#[derive(Clone, Copy, Debug)]
+pub enum Code {
+    Status(Status),
+    /// A call a retry would repeat (`sql::Refused`); it may have ended the session.
+    Refused,
+    /// A database call failed because the attempt is over.
+    AttemptOver,
+    /// Restate shut the attempt down.
+    ShutDown,
+}
+
+#[cfg(not(test))]
+impl AsRef<str> for Code {
+    fn as_ref(&self) -> &str {
+        match self {
+            Code::Status(status) => status.as_ref(),
+            Code::Refused => "Refused",
+            Code::AttemptOver => "AttemptOver",
+            Code::ShutDown => "AttemptShutDown",
+        }
+    }
+}
+
+/// A napi error, with its status as the code.
+#[cfg(not(test))]
+pub(crate) fn coded(error: Error) -> Error<Code> {
+    Error::new(Code::Status(error.status), error.reason)
 }
 
 /// A promise that any thread can settle, once.
@@ -130,23 +142,27 @@ trait Settled<T, E>: Send + 'static {
 }
 
 /// What a deferred runs on the JavaScript thread to resolve its promise.
+#[cfg(not(test))]
 type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
 
-impl<T: ToNapiValue + Send + 'static> Settled<T, Error> for JsDeferred<T, Resolver<T>> {
+#[cfg(not(test))]
+impl<T: ToNapiValue + Send + 'static> Settled<T, Error<Code>> for JsDeferred<T, Resolver<T>> {
     fn resolve(self, value: T) {
         JsDeferred::resolve(self, Box::new(move |_| Ok(value)));
     }
 
-    fn reject(self, error: Error) {
-        JsDeferred::reject(self, error);
+    /// A deferred rejects only with a napi status as code, so the error is built
+    /// with its own code on the JavaScript thread.
+    fn reject(self, error: Error<Code>) {
+        JsDeferred::resolve(
+            self,
+            Box::new(move |env| Err(Error::from(JsError::from(error).into_unknown(env)))),
+        );
     }
 }
 
-/// The promise of a call that was handed to the runtime ([`hand_over`]). A
-/// deferred that is dropped without settling leaves its promise pending for
-/// good, so this rejects it when its task drops it before the call returned:
-/// a task the runtime dropped as it shut down, or never ran. Taken out by a
-/// task that settles it.
+/// The promise of a handed-over call. A dropped deferred stays pending forever,
+/// so this rejects it if the task is dropped first (the runtime shut down).
 struct Settle<T, E: Failure, S: Settled<T, E>>(Option<S>, PhantomData<fn() -> (T, E)>);
 
 impl<T, E: Failure, S: Settled<T, E>> Drop for Settle<T, E, S> {

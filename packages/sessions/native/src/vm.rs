@@ -1,42 +1,25 @@
-//! The VM of a session object's attempt: shared-core's [`CoreExplicitRecoveryVM`],
-//! which never replays a journal.
+//! The VM of a session object attempt: the shared-core
+//! [`CoreExplicitRecoveryVM`]. How an attempt uses it: see `src/driver.ts`.
+//! The database store awaits its own handles here in Rust
+//! ([`Vm::issue_and_wait`]), so its reads, acked writes and key listing never
+//! reach JavaScript. Every other notification is queued for JavaScript.
 //!
-//! Every attempt runs the handler from the start, and recovers from the state
-//! the earlier attempts stored. An action returns a handle, and its result
-//! comes back as a notification of that handle ([`Vm::take_notification`]):
-//! `src/driver.ts` settles its promises with them. There is no `do_progress`,
-//! so a handler awaits what it likes, with its own combinators, and nothing
-//! has to fake a single await point (see the selector this replaces).
-//!
-//! The database's store awaits its own handles here, in Rust
-//! ([`Vm::issue_and_wait`]): its reads, its acked writes and its listing of the
-//! keys never reach JavaScript. Every other notification is queued for it.
-//!
-//! Issuing a command and registering the waiter for its handle are one
-//! critical section. They have to be: a notification that is ready at once —
-//! an eager read, a write that asks for no ack — would otherwise be routed to
-//! JavaScript by a tick in between, and the waiter would hang forever.
-//! sdk-python needs no such care, because the GIL does not let its tick run
-//! between the two.
-//!
-//! The VM is [`Send`] but not `Sync`, and it lives behind a [`Mutex`], since
-//! two threads reach it: JavaScript's, which ticks it, and the runtime's,
-//! where a database call that waits for the store goes on (see
-//! `node::answer`). A call from the runtime's thread then asks JavaScript to
-//! tick, through [`Vm::set_scheduler`], so that what it wrote is flushed and
-//! what it waits for can be answered.
+//! The VM is [`Send`] but not `Sync`, so it lives behind a [`Mutex`]. Two
+//! threads use it: the JavaScript thread ticks it, and the runtime thread runs
+//! database calls that wait for the store (`call::hand_over`). Such a call then
+//! asks JavaScript to tick ([`Vm::set_scheduler`]).
+use crate::call::Code;
 use bytes::Bytes;
 use futures::channel::oneshot;
 use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use restate_sdk_shared_core::explicit_recovery::{
-    AttemptState, CoreExplicitRecoveryVM, ExplicitRecoveryVM, Notification, TraceId,
+    AttemptState, CoreExplicitRecoveryVM, ExplicitRecoveryVM, Notification,
     request_response_unsupported,
 };
 use restate_sdk_shared_core::{
-    AttachInvocationTarget, Error, Header, NonEmptyValue, NotificationHandle, Target,
-    TerminalFailure, Value,
+    Error, Header, NonEmptyValue, NotificationHandle, Target, TerminalFailure, Value,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -129,9 +112,7 @@ pub struct VmCallHandle {
     pub result: u32,
 }
 
-/// A ready result, as JavaScript gets it. `kind` says which field holds it:
-/// `void` none, `success` `bytes`, `failure` `failure`, `stateKeys` `keys`,
-/// and `invocationId` `id`.
+/// A ready result for JavaScript. `kind` says which field holds it.
 #[napi(object)]
 pub struct VmNotification {
     pub handle: u32,
@@ -173,33 +154,34 @@ fn notification_to_js(handle: u32, value: Value) -> VmNotification {
     js
 }
 
-/// What JavaScript is asked to do after Rust touches the VM: one tick.
+/// Asks JavaScript for one tick.
 pub(crate) type Scheduler = ThreadsafeFunction<(), (), (), Status, false, true>;
 
-/// Where Rust waits for the notification of a handle (the database's store).
-pub(crate) type RustWaiter = oneshot::Sender<std::result::Result<Value, Error>>;
+/// Why a wait of the database's store failed.
+pub(crate) enum WaitFailure {
+    /// The attempt is over, and nothing will answer.
+    Over,
+    /// The attempt failed with this.
+    Failed(Error),
+}
+
+pub(crate) type Waited = std::result::Result<Value, WaitFailure>;
+
+pub(crate) type RustWaiter = oneshot::Sender<Waited>;
 
 /// The VM, the handles Rust waits for, and the notifications queued for JavaScript.
 pub(crate) struct VmInner {
     pub(crate) vm: CoreExplicitRecoveryVM,
     rust_waiters: HashMap<NotificationHandle, RustWaiter>,
-    /// Handles whose notification nothing waits for: the database's writes
-    /// that asked for no ack, which the VM answers at once. Queueing them for
-    /// JavaScript would cost a call across the addon and an object for each,
-    /// only to drop them.
     discarded: HashSet<NotificationHandle>,
     for_js: VecDeque<Notification>,
     scheduler: Option<Arc<Scheduler>>,
-    /// Whether a tick is already asked for: one is enough until it runs, and
-    /// a commit's writes would otherwise each wake JavaScript's thread.
     asked_to_tick: bool,
 }
 
 impl VmInner {
-    /// Take every notification the VM has ready, handing Rust's to their
-    /// waiters and queueing the rest for JavaScript. Once the attempt is
-    /// closed with an error, every waiter fails: with the attempt's end if
-    /// Restate shut it down, with the error otherwise.
+    /// Hand ready notifications to their Rust waiters and queue the rest for
+    /// JavaScript. Once the attempt closes with an error, every waiter fails.
     fn route(&mut self) -> std::result::Result<(), Error> {
         loop {
             match self.vm.take_next_notification() {
@@ -215,21 +197,14 @@ impl VmInner {
                 },
                 Ok(None) => return Ok(()),
                 Err(error) => {
-                    // What the driver's own awaits fail with: the attempt's
-                    // end if Restate shut it down, which `src/database.ts`
-                    // knows by this text, and otherwise why it failed. A
-                    // commit that a shutdown interrupts is then told apart
-                    // from an error of the handler's own, as a call is.
-                    let for_waiters = if error.is_suspended_error() {
-                        Error::new(
-                            restate_sdk_shared_core::error::codes::INTERNAL,
-                            ATTEMPT_OVER.to_owned(),
-                        )
-                    } else {
-                        error.clone()
-                    };
+                    // `Over` for a shutdown, else the error, as in the driver: so a commit
+                    // that a shutdown interrupts is not taken for a handler error.
+                    let suspended = error.is_suspended_error();
                     for (_, waiter) in self.rust_waiters.drain() {
-                        let _ = waiter.send(Err(for_waiters.clone()));
+                        let _ = waiter.send(Err(match suspended {
+                            true => WaitFailure::Over,
+                            false => WaitFailure::Failed(error.clone()),
+                        }));
                     }
                     return Err(error);
                 }
@@ -238,11 +213,8 @@ impl VmInner {
     }
 }
 
-/// Restate's signature on a request, as the SDK verifies it before dispatch.
-///
-/// This package runs a session object's invocation ahead of that handler, so
-/// it verifies the signature itself: a deployment with identity keys, which
-/// every `connect` has, would otherwise go unchecked (`src/endpoint.ts`).
+/// Verifies the Restate request signature, which the SDK checks in the handler
+/// that `src/endpoint.ts` routes around.
 #[napi]
 pub struct Identity(restate_sdk_shared_core::IdentityVerifier);
 
@@ -254,11 +226,10 @@ impl Identity {
         let borrowed: Vec<&str> = keys.iter().map(String::as_str).collect();
         restate_sdk_shared_core::IdentityVerifier::new(&borrowed)
             .map(Self)
-            .map_err(|error| Error_::new(Status::InvalidArg, error.to_string()))
+            .map_err(|error| napi::Error::new(Status::InvalidArg, error.to_string()))
     }
 
-    /// Nothing if `headers` carry a signature of `path` by one of the keys,
-    /// and why not otherwise.
+    /// `None` if `headers` carry a signature of `path` by one of the keys, else why not.
     #[napi]
     pub fn verify(&self, path: String, headers: Vec<VmHeader>) -> Option<String> {
         let headers: Vec<(String, String)> = headers
@@ -276,27 +247,16 @@ impl Identity {
 #[napi]
 pub struct Vm(pub(crate) Arc<Mutex<VmInner>>);
 
-/// What the database's store's pending reads and acks fail with when the
-/// attempt is over: Restate shut it down, or it failed. It crosses the addon
-/// as the text of an error, so `src/database.ts` matches it to give the
-/// handler the error of an attempt's end.
-pub(crate) const ATTEMPT_OVER: &str = "restate-sessions: the attempt is over";
-
-/// A VM error as JavaScript gets it. The attempt's shutdown carries the code
-/// `ATTEMPT_SHUT_DOWN`, which the driver tells apart from a failure.
+/// A VM error for JavaScript. A shutdown has the code [`Code::ShutDown`].
 fn vm_error(error: Error) -> Error_ {
-    if error.is_suspended_error() {
-        Error_::new(
-            Status::GenericFailure,
-            format!("ATTEMPT_SHUT_DOWN: {error}"),
-        )
-    } else {
-        Error_::new(Status::GenericFailure, error.to_string())
+    match error.is_suspended_error() {
+        true => Error_::new(Code::ShutDown, error.to_string()),
+        false => Error_::new(Code::Status(Status::GenericFailure), error.to_string()),
     }
 }
 
-/// napi's error type, named so that shared-core's `Error` keeps its name here.
-type Error_ = napi::Error;
+/// The napi error type with this addon's codes, named so that `Error` is the shared-core one.
+type Error_ = napi::Error<Code>;
 
 fn target(
     service: String,
@@ -337,17 +297,15 @@ impl Vm {
         self.0.clone()
     }
 
-    /// Ask JavaScript to tick, so that what Rust just sent is written and what
-    /// it waits for can be answered. Called with the lock released, and only
-    /// when no tick is pending: a commit's writes would otherwise wake the
-    /// other thread once each, to do the one piece of work.
+    /// Ask JavaScript to tick, with the lock released.
     fn schedule(scheduler: Option<Arc<Scheduler>>) {
         if let Some(scheduler) = scheduler {
             scheduler.call((), ThreadsafeFunctionCallMode::NonBlocking);
         }
     }
 
-    /// The scheduler to call, if a tick is not already asked for.
+    /// The scheduler to call, unless a tick is already requested: a commit's
+    /// writes would otherwise wake the JavaScript thread once each.
     fn wanted(vm: &mut VmInner) -> Option<Arc<Scheduler>> {
         if vm.asked_to_tick {
             return None;
@@ -356,33 +314,24 @@ impl Vm {
         vm.scheduler.clone()
     }
 
-    /// Issue a command with `act` and register the waiter of its handle, in one
-    /// critical section, then ask JavaScript to tick.
-    ///
-    /// The two cannot be separate calls: a notification that is ready the
-    /// moment the command is issued — an eager state read, a write that asks
-    /// for no ack — would be routed to JavaScript by a tick in between, and
-    /// this waiter would wait for a notification that already went elsewhere.
+    /// Issue a command with `act` and register the waiter of its handle in one
+    /// critical section, then ask JavaScript to tick. Otherwise a notification
+    /// that is ready immediately (an eager state read) could be routed to
+    /// JavaScript by a tick in between, and the waiter would hang forever.
     pub(crate) fn issue_and_wait(
         inner: &Arc<Mutex<VmInner>>,
         act: impl FnOnce(&mut CoreExplicitRecoveryVM) -> std::result::Result<NotificationHandle, Error>,
-    ) -> std::result::Result<oneshot::Receiver<std::result::Result<Value, Error>>, Error> {
+    ) -> std::result::Result<oneshot::Receiver<Waited>, Error> {
         let (result, scheduler) = {
             let mut vm = lock(inner);
             let result = act(&mut vm.vm).map(|handle| {
                 let (sender, receiver) = oneshot::channel();
                 vm.rust_waiters.insert(handle, sender);
-                // Still under the lock: a result the VM already has — a
-                // state value the invocation knows, or that this attempt
-                // wrote — reaches the waiter here, instead of waiting for
-                // a tick to route it and so taking a turn of JavaScript's
-                // event loop to answer a read that needed nothing.
+                // A result the VM already has (a known state value) reaches
+                // the waiter now, without a turn of the JavaScript event loop.
                 let _ = vm.route();
                 receiver
             });
-            // Asked for once until it runs, as `issue_and_discard` does: a
-            // tick that is pending writes this command's output too, and the
-            // next command asks anew once it has begun.
             let scheduler = Self::wanted(&mut vm);
             (result, scheduler)
         };
@@ -390,29 +339,17 @@ impl Vm {
         result
     }
 
-    /// Fail every read and ack the database's store is waiting for: the
-    /// attempt is over, and nothing will answer them.
-    ///
-    /// Only the attempt's end does this. A cancellation does not: a wait of
-    /// the store's is a state read or the ack of a commit's head write, which
-    /// Restate answers promptly, and failing the ack of a head that is already
-    /// out reports a commit as cancelled that landed. The driver delivers a
-    /// cancellation where the handler calls, before anything is issued
-    /// (`session.ts`).
+    /// Fail every read and ack the store waits for, at the end of the attempt.
+    /// A cancellation does not do this (see `cancelled` in `src/driver.ts`).
     fn fail_waiters(inner: &Arc<Mutex<VmInner>>) {
         let mut vm = lock(inner);
         for (_, waiter) in vm.rust_waiters.drain() {
-            let _ = waiter.send(Err(Error::new(
-                restate_sdk_shared_core::error::codes::INTERNAL,
-                ATTEMPT_OVER.to_owned(),
-            )));
+            let _ = waiter.send(Err(WaitFailure::Over));
         }
     }
 
-    /// Issue a command whose notification nothing waits for, and drop it when
-    /// it comes: the database's writes that ask for no ack, which the VM
-    /// answers at once. Queueing them for JavaScript would cost a call across
-    /// the addon and an object for each, only to drop them there.
+    /// Issue a command whose notification nothing waits for (a write with no ack),
+    /// and drop it here rather than pay a call across the addon to drop it there.
     pub(crate) fn issue_and_discard(
         inner: &Arc<Mutex<VmInner>>,
         act: impl FnOnce(&mut CoreExplicitRecoveryVM) -> std::result::Result<NotificationHandle, Error>,
@@ -433,14 +370,10 @@ impl Vm {
 
 #[napi]
 impl Vm {
-    /// Without a bidirectional stream (a request/response transport, e.g. AWS
-    /// Lambda), the VM fails the invocation at once, pausing it: no response
-    /// could reach the handler.
-    #[napi(
-        constructor,
-        ts_args_type = "headers: VmHeader[], bidirectional: boolean"
-    )]
-    pub fn new(headers: Vec<VmHeader>, bidirectional: bool) -> Result<Self> {
+    /// Without a bidirectional stream (a request/response transport such as AWS
+    /// Lambda), the VM fails the invocation immediately, which pauses it.
+    #[napi(constructor)]
+    pub fn new(headers: Vec<VmHeader>, bidirectional: bool) -> Result<Self, Code> {
         let headers: Vec<(String, String)> = headers
             .into_iter()
             .map(|header| (header.key, header.value))
@@ -459,9 +392,8 @@ impl Vm {
         }))))
     }
 
-    /// What the VM calls, on JavaScript's thread, after Rust acts on it: the
-    /// driver's tick, which writes the output and settles what completed.
-    #[napi(ts_args_type = "scheduler: () => void")]
+    /// The driver tick, called on the JavaScript thread after Rust acts on the VM.
+    #[napi]
     pub fn set_scheduler(&self, scheduler: Function<'_, (), ()>) -> Result<()> {
         let scheduler = scheduler
             .build_threadsafe_function()
@@ -481,21 +413,19 @@ impl Vm {
         }
     }
 
-    // --- Input and output
-
     #[napi]
     pub fn notify_input(&self, buffer: Uint8Array) {
         self.lock().vm.notify_input(Bytes::copy_from_slice(&buffer));
     }
 
-    /// The runtime closed the input stream. While the handler runs, this shuts the attempt down.
+    /// While the handler runs, this shuts the attempt down.
     #[napi]
     pub fn notify_input_closed(&self) {
         self.lock().vm.notify_input_closed();
     }
 
-    /// The bytes buffered so far for the response body. Every tick starts
-    /// here, so the tick Rust asked for is now running: the next act asks anew.
+    /// The response bytes buffered so far. Every tick starts here, so a
+    /// requested tick is now running, and the next command asks again.
     #[napi]
     pub fn take_output(&self) -> Buffer {
         let mut vm = self.lock();
@@ -504,12 +434,12 @@ impl Vm {
     }
 
     #[napi]
-    pub fn is_ready_to_execute(&self) -> Result<bool> {
+    pub fn is_ready_to_execute(&self) -> Result<bool, Code> {
         self.lock().vm.is_ready_to_execute().map_err(vm_error)
     }
 
     #[napi]
-    pub fn input(&self) -> Result<VmInput> {
+    pub fn input(&self) -> Result<VmInput, Code> {
         let input = self.lock().vm.get_input().map_err(vm_error)?;
         Ok(VmInput {
             invocation_id: input.invocation_id,
@@ -522,36 +452,16 @@ impl Vm {
         })
     }
 
-    /// The next notification for JavaScript, or `null`. Throws once the
-    /// attempt is closed: `ATTEMPT_SHUT_DOWN` for a shutdown, else a failure.
+    /// The next notification for JavaScript, or `null`. Throws once the attempt
+    /// is closed ([`Code::ShutDown`] for a shutdown).
     #[napi]
-    pub fn take_notification(&self) -> Result<Option<VmNotification>> {
+    pub fn take_notification(&self) -> Result<Option<VmNotification>, Code> {
         let mut vm = self.lock();
         vm.route().map_err(vm_error)?;
         Ok(vm
             .for_js
             .pop_front()
             .map(|Notification { handle, value }| notification_to_js(handle.into(), value)))
-    }
-
-    // --- Request/response actions
-
-    #[napi]
-    pub fn get_state(&self, key: String, name: Option<String>) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_state_get(key, name)
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
-    #[napi]
-    pub fn get_state_keys(&self, name: Option<String>) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_state_get_keys(name)
-            .map(u32::from)
-            .map_err(vm_error)
     }
 
     #[napi]
@@ -565,7 +475,7 @@ impl Vm {
         idempotency_key: Option<String>,
         headers: Option<Vec<VmHeader>>,
         name: Option<String>,
-    ) -> Result<VmCallHandle> {
+    ) -> Result<VmCallHandle, Code> {
         self.lock()
             .vm
             .cmd_call(
@@ -593,7 +503,7 @@ impl Vm {
         idempotency_key: Option<String>,
         headers: Option<Vec<VmHeader>>,
         name: Option<String>,
-    ) -> Result<u32> {
+    ) -> Result<u32, Code> {
         let execute_at = delay.map(|millis| {
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
@@ -612,111 +522,23 @@ impl Vm {
             .map_err(vm_error)
     }
 
-    #[napi]
-    pub fn attach_invocation(&self, invocation_id: String, name: Option<String>) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_attach_invocation(AttachInvocationTarget::InvocationId(invocation_id), name)
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
-    // --- Fire-and-forget actions
-    //
-    // With `ack`, Restate answers once the command is stored, and the handle
-    // is notified then; without, it is notified at once.
-
-    #[napi]
-    pub fn set_state(
-        &self,
-        key: String,
-        buffer: Uint8Array,
-        name: Option<String>,
-        ack: Option<bool>,
-    ) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_state_set(
-                key,
-                Bytes::copy_from_slice(&buffer),
-                name,
-                ack.unwrap_or(false),
-            )
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
-    #[napi]
-    pub fn clear_state(&self, key: String, name: Option<String>, ack: Option<bool>) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_state_clear(key, name, ack.unwrap_or(false))
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
-    #[napi]
-    pub fn clear_all_state(&self, name: Option<String>, ack: Option<bool>) -> Result<u32> {
-        self.lock()
-            .vm
-            .cmd_state_clear_all(name, ack.unwrap_or(false))
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
+    /// Notified immediately: nothing waits for Restate to store it.
     #[napi]
     pub fn cancel_invocation(
         &self,
         invocation_id: String,
         name: Option<String>,
-        ack: Option<bool>,
-    ) -> Result<u32> {
+    ) -> Result<u32, Code> {
         self.lock()
             .vm
-            .cmd_cancel_invocation(invocation_id, name, ack.unwrap_or(false))
+            .cmd_cancel_invocation(invocation_id, name, false)
             .map(u32::from)
             .map_err(vm_error)
     }
-
-    // --- Tracing
-    //
-    // A trace is shown in Restate's UI as a run, until it is ended; one the
-    // attempt leaves open is ended by `end`, or by the next attempt.
-
-    /// Inside the trace `parent` of this attempt, or else inside the attempt itself.
-    #[napi]
-    pub fn start_trace(&self, name: String, parent: Option<u32>) -> Result<u32> {
-        self.lock()
-            .vm
-            .trace_start(name, parent.map(TraceId::from))
-            .map(u32::from)
-            .map_err(vm_error)
-    }
-
-    #[napi]
-    pub fn end_trace_success(&self, trace: u32, buffer: Uint8Array) -> Result<()> {
-        self.lock()
-            .vm
-            .trace_end(
-                TraceId::from(trace),
-                NonEmptyValue::Success(Bytes::copy_from_slice(&buffer)),
-            )
-            .map_err(vm_error)
-    }
-
-    #[napi]
-    pub fn end_trace_failure(&self, trace: u32, failure: VmFailure) -> Result<()> {
-        self.lock()
-            .vm
-            .trace_end(TraceId::from(trace), NonEmptyValue::Failure(failure.into()))
-            .map_err(vm_error)
-    }
-
-    // --- Control
 
     /// Tells Restate the attempt makes progress, delaying its shutdown.
     #[napi]
-    pub fn heartbeat(&self) -> Result<()> {
+    pub fn heartbeat(&self) -> Result<(), Code> {
         self.lock().vm.heartbeat().map_err(vm_error)
     }
 
@@ -726,15 +548,13 @@ impl Vm {
         self.lock().vm.is_cancelled()
     }
 
-    /// Fail what the database's store waits for: the attempt is over, and
-    /// nothing more will answer.
+    /// See [`Vm::fail_waiters`].
     #[napi]
     pub fn end_state_waits(&self) {
         Self::fail_waiters(&self.0);
     }
 
-    /// Let go of the scheduler, which holds JavaScript's tick, and so the
-    /// driver and this VM: an attempt that kept it would never be freed.
+    /// Release the scheduler, which keeps the driver and this VM alive.
     #[napi]
     pub fn clear_scheduler(&self) {
         self.lock().scheduler = None;
@@ -751,10 +571,8 @@ impl Vm {
         .to_owned()
     }
 
-    // --- End
-
     #[napi]
-    pub fn end_success(&self, buffer: Uint8Array) -> Result<()> {
+    pub fn end_success(&self, buffer: Uint8Array) -> Result<(), Code> {
         self.lock()
             .vm
             .end(NonEmptyValue::Success(Bytes::copy_from_slice(&buffer)))
@@ -762,14 +580,14 @@ impl Vm {
     }
 
     #[napi]
-    pub fn end_failure(&self, failure: VmFailure) -> Result<()> {
+    pub fn end_failure(&self, failure: VmFailure) -> Result<(), Code> {
         self.lock()
             .vm
             .end(NonEmptyValue::Failure(failure.into()))
             .map_err(vm_error)
     }
 
-    /// Fails the attempt, for example with a retryable error of the handler.
+    /// Fails the attempt, for example with a retryable error from the handler.
     #[napi]
     pub fn notify_error(
         &self,

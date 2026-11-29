@@ -3,6 +3,7 @@
 // would run an empty function. Without the VM, every commit does.
 import { expect, it } from 'vitest';
 import { AttemptDriver } from '../src/driver.ts';
+import { addon } from '../src/addon.ts';
 import { openOnVm } from '../src/database.ts';
 import { frame, uint } from './wire.ts';
 import { messages, REQUESTED_ACK, startedVm, TYPE } from './vm-support.ts';
@@ -28,16 +29,32 @@ function attempt() {
   return vm;
 }
 
-/** A database on the VM over a store that counts its syncs. */
+/** A database on the VM, and how often the addon called back into JavaScript (the boundary's sync). */
 async function database(name: string) {
   const syncs = { count: 0 };
-  const store = {
-    get: async () => undefined,
-    set: () => {},
-    clear: () => {},
-    sync: async () => void syncs.count++,
-  };
-  return { db: await openOnVm(`hook-${name}`, store, attempt(), {}), syncs };
+  const opening = addon.openOnVm.bind(addon);
+  // The boundary the database is opened over, as the addon sees it: each call of its sync is counted.
+  addon.openOnVm = (namespace, boundary, vm, named, reader) =>
+    opening(
+      namespace,
+      new Proxy(boundary, {
+        get: (target, property) =>
+          property === 'sync'
+            ? () => {
+                syncs.count++;
+                return target.sync();
+              }
+            : (Reflect.get(target, property) as unknown),
+      }),
+      vm,
+      named,
+      reader,
+    );
+  try {
+    return { db: await openOnVm(`hook-${name}`, attempt()), syncs };
+  } finally {
+    addon.openOnVm = opening;
+  }
 }
 
 it('a commit without withCommit work does not call back into JavaScript, and one with it does', async () => {

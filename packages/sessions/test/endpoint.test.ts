@@ -82,7 +82,7 @@ const answered = (sent: ReturnType<typeof messages>) => {
 };
 
 describe('an endpoint the SDK built', () => {
-  it('runs a session object on the explicit recovery VM', async () => {
+  it('[A-36] runs a session object on the explicit recovery VM', async () => {
     const { status, sent } = await invoke('/invoke/Probe/greet', 'k1', 'world');
     expect(status).toBe(200);
     expect(answered(sent)).toBe('"hello world"');
@@ -99,13 +99,43 @@ describe('an endpoint the SDK built', () => {
   }, 30_000);
 
   it('runs a session object behind a prefixed deployment path', async () => {
-    // The SDK matches the last three fragments, so these reach it too.
+    // The SDK matches the last three fragments, so these reach it too:
+    // matching only a bare `/invoke/...` would hand them to it without a
+    // word, and a session object would be refused on a path that should work.
     const { status, sent } = await invoke('/behind/a/prefix/invoke/Probe/greet', 'k2', 'again');
     expect(status).toBe(200);
     expect(answered(sent)).toBe('"hello again"');
   }, 30_000);
 
-  it('tells a Restate too old for the VM which it is, and refuses', async () => {
+  it('runs a session object on a path with a query', async () => {
+    const { status, sent } = await invoke('/invoke/Probe/greet?x=1', 'k3', 'query');
+    expect(status).toBe(200);
+    expect(answered(sent)).toBe('"hello query"');
+  }, 30_000);
+
+  it('leaves to the SDK what names no invocation, and survives a path that is no URL', async () => {
+    // A bare `//` is a URL with an empty host, which `URL` refuses: in the
+    // request listener a throw is an `uncaughtException`, so it must go to
+    // the SDK like the rest.
+    const servedByTheVm: string[] = [];
+    for (const path of ['/discover', '/health', '/invoke/Probe', '/invoke//greet', '/invoke/Probe/', '/', '//']) {
+      const request = client.request({ ':method': 'POST', ':path': path, 'content-type': V8 });
+      const head = Promise.withResolvers<http2.IncomingHttpHeaders>();
+      request.on('response', (headers) => head.resolve(headers));
+      request.on('data', () => {});
+      request.end();
+      await new Promise<void>((resolve) => request.on('close', () => resolve()));
+      // The VM's head has the protocol's content type; the SDK's answer has not.
+      if ((await head.promise)['content-type'] === V8) servedByTheVm.push(path);
+    }
+    // Listed, so a failure says which path broke.
+    expect(servedByTheVm).toEqual([]);
+    // And the endpoint still serves.
+    const { sent } = await invoke('/invoke/Probe/greet', 'k4', 'still');
+    expect(answered(sent)).toBe('"hello still"');
+  }, 30_000);
+
+  it('[S-38] tells a Restate too old for the VM which it is, and refuses', async () => {
     // Below V7 the invocation used to go to the SDK, which ran it on the
     // selector. With that gone the SDK would refuse it for the wrong reason —
     // naming endpoint types to someone whose endpoint is fine — so this

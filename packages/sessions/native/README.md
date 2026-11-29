@@ -1,18 +1,25 @@
 # The addon: a session's database in its state
 
 The storage of [`@restatedev/sessions`](../README.md): SQLite-compatible SQL over
-a key/value store implemented in JavaScript, the object's state. A native
-addon ([napi-rs](https://napi.rs)), one Rust crate, over the [state and SQL
-on it](#inside-the-layers) of sdk-shared-core. [`src/database.ts`](../src/database.ts)
-opens it over a store, and `ctx.db` builds that store on the object's state
-([`src/session.ts`](../src/session.ts)):
+a key/value store, the object's state. A native addon
+([napi-rs](https://napi.rs)), one Rust crate, over the [state and SQL on
+it](#inside-the-layers) of sdk-shared-core, and the binding of the attempt's
+VM. [`src/database.ts`](../src/database.ts) opens a database two ways:
+
+- `openOnVm(namespace, vm, options)`: what `ctx.db` uses. The addon reads and
+  writes the object's state as the VM's own commands (`VmStore` in
+  [`src/node.rs`](src/node.rs)), and none of it crosses into JavaScript. See
+  [the explicit recovery notes](../docs/explicit-recovery.md#3-the-store-is-in-rust-on-the-vm).
+- `open(namespace, store)`: over a store implemented in JavaScript, for tests
+  and tools (exported by `@restatedev/sessions/internal`):
 
 ```ts
+const state = new Map<string, Uint8Array>(); // an in-memory store
 const db = await open('Ledger/a', {
-  get: (key) => ctx.get(key, serde.binary), // stored value, or this request's own write
-  set: (key, value) => ctx.set(key, value, serde.binary),
-  clear: (key) => ctx.clear(key),
-  sync: () => ctx.run('sync', () => {}), // resolves once every write before it is stored
+  get: async (key) => state.get(key), // the stored value, or this request's own write
+  set: (key, value) => void state.set(key, value),
+  clear: (key) => void state.delete(key),
+  sync: async () => {}, // resolves once every write before it is stored
 });
 await db.transaction(async (tx) => {
   await tx.execute('INSERT INTO transfers VALUES(?, ?, ?, ?)', [id, from, to, amount]);
@@ -23,12 +30,14 @@ await db.save(); // ends the session, leaving its engine to the next one
 ## The store
 
 `set` and `clear` return at once, and `sync` resolves once every write before
-it is stored. Writes are stored in the order they were made: a crash keeps a
+it is stored. A store may also list its keys (`keys()`), which lets a commit
+that checkpoints delete the packs no checkpoint needs; one without it keeps
+them. Writes are stored in the order they were made: a crash keeps a
 prefix of the writes since the last sync and loses the rest, never a write
 without the ones before it (as a Restate object's state does). A `set` or
 `clear` that throws fails the next `sync`. A transaction commits as a tail
-entry and the head that names it (see the
-[format](src/state/docs/FORMAT.md)), written after it, so a commit
+entry and the head that names it (see the format, `src/state/docs/FORMAT.md`
+in sdk-shared-core), written after it, so a commit
 is durable once a sync after it resolves. Now and then a commit first
 checkpoints the database into a pack, which never changes, and drops the
 tail.
@@ -77,7 +86,7 @@ as one pack, and L0 empties. Credentials come from each provider's variables
 (`AWS_*`, `GOOGLE_*`, `AZURE_*`), as `object_store`'s `from_env` reads them.
 Its HTTP requests are reqwest's, on napi's tokio runtime: a call's first poll,
 on the JavaScript thread, enters that runtime's context (`answer` in
-`node.rs`). A namespace's packs go under
+`call.rs`). A namespace's packs go under
 `<path>/<namespace escaped to one segment>` (`Ledger/a` is `_4cedger_2fa`), so
 one namespace's garbage collection never lists another's packs. Not set,
 every pack stays in the state.
@@ -151,8 +160,9 @@ The storage and the SQL on it live in
 modules `state` (`src/state/README.md` there: its architecture, design and
 format, under `src/state/docs/`), the storage of one file and its records,
 and `sql` (`src/sql/README.md`), the `Database` on it; its feature `sql`
-turns them on. This crate is [`src/node.rs`](src/node.rs), the
-napi bindings around that `Database`.
+turns them on. This crate is the napi bindings around that `Database`
+([`src/node.rs`](src/node.rs)), the attempt's VM ([`src/vm.rs`](src/vm.rs)),
+and how a call into the addon is answered ([`src/call.rs`](src/call.rs)).
 
 ## Build and test
 

@@ -1,6 +1,6 @@
 /**
- * SQL in a virtual object: every key has a SQLite database of its own,
- * stored in Restate with the object's state. No database to run.
+ * SQL in a virtual object: every key has its own SQLite database, stored in
+ * Restate with the object's state. No database to run.
  *
  *   node basic/notes.ts
  *   npx @restatedev/restate-server   # Restate, in another terminal

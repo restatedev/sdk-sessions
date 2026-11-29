@@ -6,7 +6,7 @@
   "scripts": {
     "build": "pnpm --filter @restatedev/sessions build",
     "test": "pnpm -r --workspace-concurrency=1 test && pnpm --filter @restatedev/sessions test:rust",
-    "typecheck": "tsc -p . && tsc -p packages/examples && tsc -p packages/examples/ui && tsc -p packages/examples/advanced/factory/board",
+    "typecheck": "tsc -p . && tsc -p packages/examples",
     "lint": "pnpm typecheck && OXLINT_TSGOLINT_PATH=node_modules/.bin/tsgolint oxlint --type-aware packages && oxfmt --check && pnpm --filter @restatedev/sessions lint:rust",
     "format": "oxfmt && pnpm --filter @restatedev/sessions format:rust"
   },

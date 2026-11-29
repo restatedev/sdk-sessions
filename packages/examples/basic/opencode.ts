@@ -1,34 +1,82 @@
 /**
- * A durable chat agent on OpenCode 2.2, embedded in the handler: its
- * session, messages and events live in a database of the key's own, beside
- * the object's. OpenCode needs Node 24.
- *
- * Each key is a conversation of its own. If the process dies mid-reply,
- * Restate retries the call and OpenCode resumes the turn it was in.
+ * OpenCode 2.2 on a session object (Node 24): a teller agent whose host boots on
+ * a separate database of the key, with a `transfer` tool that calls `books`. A
+ * retry waits for the submitted turn, and the boot continues a turn a crash cut
+ * off: a re-issued tool call gets a new id. How: packages/ai/src/opencode/index.ts.
  *
  *   OPENAI_API_KEY=… node basic/opencode.ts
  *   npx @restatedev/restate-server   # Restate, in another terminal
  *   npx @restatedev/restate deployments register http://localhost:9080
- *   curl localhost:8080/opencode_assistant/alice/chat -d 'Hi, I am Alice. Is it warm in Lisbon?'
+ *   curl localhost:8080/opencode_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
+ *   curl -X POST localhost:8080/opencode_teller/alice/history
  */
-import { serve, tool } from '@restatedev/agents';
-import * as opencode from '@restatedev/agents/opencode';
+import * as restate from '@restatedev/sessions';
+import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
+import { type OpenCodeMessage, withOpenCode } from '@restatedev/ai/opencode';
 
-// A tool, for any framework's agent (the framework's own tools work too).
-const weather = tool({
-  name: 'get_weather',
-  description: 'The current weather in a city.',
-  input: z.object({ city: z.string() }),
-  // A stand-in for a real weather API.
-  run: async ({ city }) => `Sunny and 21°C in ${city}`,
+const books = restate.sessionObject({
+  name: 'books',
+  schema: ['CREATE TABLE moves (id TEXT PRIMARY KEY, from_account INTEGER, to_account INTEGER, amount INTEGER)'],
+  handlers: {
+    transfer: async (ctx, move: { from: number; to: number; amount: number }) => {
+      // The request id is the same on every attempt, so a retry finds this row.
+      await ctx.db.execute('INSERT OR IGNORE INTO moves VALUES (?, ?, ?, ?)', [
+        ctx.request.id,
+        move.from,
+        move.to,
+        move.amount,
+      ]);
+      return `moved ${move.amount} from account ${move.from} to account ${move.to}`;
+    },
+  },
 });
 
-// No workspace: the agent has only its tools, none of OpenCode's coding tools.
-const assistant = opencode.agent({
-  name: 'opencode_assistant',
-  system: 'You are a friendly assistant. Answer briefly.',
-  tools: [weather],
+/** The tools, as an OpenCode plugin: `transfer`, and none of OpenCode's built-in tools. */
+const tools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'teller.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        // The key covers a call retried under one id. A call the model re-issues after a crash has a new id.
+        execute: async (move, { id }) => ({
+          content: await ctx.rpc(books, 'main', { idempotencyKey: `${ctx.request.id}:${id}` }).transfer(move),
+        }),
+      });
+    });
+    return () => transform.dispose();
+  },
 });
 
-await serve(assistant);
+// `plugins` is called once per invocation, with its `ctx`.
+const opencode = withOpenCode({
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [tools(ctx)],
+});
+
+const text = (m: OpenCodeMessage) =>
+  (m.content ?? []).flatMap((c) => (c.type === 'text' && c.text ? [c.text] : [])).join('');
+
+const teller = restate.sessionObject({
+  name: 'opencode_teller',
+  handlers: {
+    // The prompt is submitted under a message id made of the request id: a retry finds it and waits for its turn.
+    chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message)),
+    // A handler, not a view: the boot migrates the database. It resumes no turn, which would ask the model.
+    history: (ctx) =>
+      opencode(ctx, async ({ messages }) =>
+        (await messages()).flatMap((m) =>
+          m.type === 'user' || m.type === 'assistant' ? [{ role: m.type, text: m.text ?? text(m) }] : [],
+        ),
+      ),
+  },
+});
+
+await restate.serve(teller, books);

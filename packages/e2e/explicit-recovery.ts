@@ -182,7 +182,7 @@ const call = async (path: string, body: unknown) => {
 //    that is a sync must come back, or `add` never answers.
 const added = await call('Recovery/k1/add', 'first');
 check(
-  'a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)',
+  '[A-10, A-36] a handler runs on the VM and its commit is acked (CommandAck on the negotiated protocol)',
   added.text === '1',
   added.text,
 );
@@ -218,7 +218,7 @@ check('two calls awaited at once both answer', both.text === '"ab"', both.text);
 //    own retry count would pass vacuously when the row is already gone.
 const slow = await call('Recovery/k2/slow', INACTIVITY * 2.5);
 check(
-  'work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive',
+  '[S-8, S-9, A-4, A-35] work in working past the inactivity timeout answers in one attempt: the heartbeat kept it alive',
   slow.text === '1',
   `rows=${slow.text}, so that many attempts`,
 );
@@ -226,7 +226,7 @@ check(
 // 5. The same beside a call outstanding all along: still one attempt.
 const beside = await call('Recovery/k3/beside', INACTIVITY * 2.5);
 check(
-  'work in working beside an outstanding call answers in one attempt',
+  '[S-8, S-9, A-4] work in working beside an outstanding call answers in one attempt',
   beside.text === '1',
   `rows=${beside.text}, so that many attempts`,
 );
@@ -237,7 +237,7 @@ const unkeptAt = Date.now();
 const unkept = await call('Recovery/k4/unkept', INACTIVITY * 2);
 const unkeptTook = Date.now() - unkeptAt;
 check(
-  'work outside working past the inactivity timeout is cut off, and the next attempt starts at once',
+  '[S-1, S-2, S-10, S-11, A-4, A-14] work outside working past the inactivity timeout is cut off, and the next attempt starts at once',
   unkept.text === '2' && unkeptTook < INACTIVITY * 2,
   `attempts=${unkept.text}, took ${unkeptTook} ms`,
 );
@@ -248,7 +248,7 @@ const suspendsAt = Date.now();
 const suspends = await call('Recovery/k5/suspends', INACTIVITY * 3);
 const suspendsTook = Date.now() - suspendsAt;
 check(
-  'a wait on a call outside working suspends, and the next attempt starts when the call answers',
+  '[S-11, S-25, S-27, S-28, A-4, A-6] a wait on a call outside working suspends, and the next attempt starts when the call answers',
   suspends.text === '2' && suspendsTook >= INACTIVITY * 3,
   `attempts=${suspends.text}, took ${suspendsTook} ms`,
 );

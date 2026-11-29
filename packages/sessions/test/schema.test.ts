@@ -51,7 +51,7 @@ describe("an object's schema", () => {
     expect(await later.end(() => later.db.values('SELECT text, done FROM notes'))).toEqual([['milk', 1]]);
   });
 
-  it('reads a key never written as empty tables, in a shared handler, storing nothing', async () => {
+  it('[S-5] reads a key never written as empty tables, in a shared handler, storing nothing', async () => {
     const object = objectWith([NOTES]);
     const map = new Map<string, Uint8Array>();
     const reader = sqlAttempt({ map, object, shared: true });
@@ -98,6 +98,24 @@ describe('a schema step that fails', () => {
   });
 });
 
+describe("a view's schema", () => {
+  it('is applied again in the session that a failure’s retired one is followed by', async () => {
+    // A view's steps are never stored: each session of it applies them.
+    const object = objectWith([NOTES]);
+    const view = sqlAttempt({ map: new Map(), object, shared: true });
+    const counts = await view.end(async () => {
+      const before = await view.db.values('SELECT count(*) FROM notes');
+      // A statement that ends the transaction of a body ends the session: the next call opens another.
+      // The premise: COMMIT is refused, and the session ended with it.
+      await expect(view.db.transaction((tx) => tx.execute('COMMIT'))).rejects.toThrow(
+        expect.objectContaining({ name: 'TerminalError', message: expect.stringMatching(/the session has ended/) }),
+      );
+      return [before, await view.db.values('SELECT count(*) FROM notes')];
+    });
+    expect(counts).toEqual([[[0]], [[0]]]);
+  });
+});
+
 describe("a library's schema", () => {
   const LIBRARY = new Schema('library', ['CREATE TABLE library_items (item TEXT)']);
 
@@ -136,6 +154,19 @@ describe("a library's schema", () => {
     const later = sqlAttempt({ map, onSync, id: 'later' });
     await later.end(() => ensureSchemas(later.db, [LIBRARY, OTHER]));
     expect(commits).toBe(0);
+  });
+
+  it('is refused on a transaction, saying what it takes', async () => {
+    const attempt = sqlAttempt({ map: new Map() });
+    const error = await attempt
+      .end(() => attempt.db.transaction((tx) => LIBRARY.ensure(tx)))
+      .then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect((error as Error).message).toMatch(/ctx\.db/);
+    expect((error as Error).message).toMatch(/asDatabase/);
   });
 
   it('is a shared handler’s own: empty, and stored nowhere', async () => {

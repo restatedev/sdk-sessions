@@ -79,7 +79,11 @@ const pause = (ctx: restate.SessionContext, tag: string, ms: number) => slow(ctx
 
 const conc = restate.sessionObject({
   name: 'Concurrency',
-  schema: ['CREATE TABLE pages (i INTEGER PRIMARY KEY, v TEXT NOT NULL)', 'CREATE TABLE written (v TEXT)'],
+  schema: [
+    'CREATE TABLE pages (i INTEGER PRIMARY KEY, v TEXT NOT NULL)',
+    'CREATE TABLE written (v TEXT)',
+    'CREATE TABLE late (v INTEGER)',
+  ],
   handlers: {
     all: async (ctx) => {
       const n = attempt(ctx);
@@ -194,8 +198,16 @@ const conc = restate.sessionObject({
       }
       return { first: first?.v, seen: seen?.v, attempts: n() };
     },
+    lateWrite: async (ctx) => {
+      await ctx.db.execute('INSERT INTO late VALUES (1)');
+    },
   },
   views: {
+    /** Waits `ms`, inside the inactivity timeout, before its first read: the rows of `late` it sees. */
+    lateRead: async (ctx, ms: number) => {
+      await sleep(ms);
+      return (await ctx.db.get<{ n: number }>('SELECT count(*) AS n FROM late'))!.n;
+    },
     viewGets: async (ctx, n: number) =>
       Promise.all(
         Array.from(
@@ -411,17 +423,22 @@ await check('an operation starts without an await', async () => {
   assert.equal((await call('Concurrency/eager/eagerCall')).value, true);
 });
 
-await check("a handler's context: the key, the request, the database, calls, cancel and working", async () => {
-  assert.deepEqual((await call('Concurrency/context/context')).value, [
-    'cancel',
-    'db',
-    'key',
-    'request',
-    'rpc',
-    'send',
-    'working',
-  ]);
-});
+await check(
+  "a handler's context: the key, the request, the database, calls, cancel, and the three scopes",
+  async () => {
+    assert.deepEqual((await call('Concurrency/context/context')).value, [
+      'cancel',
+      'db',
+      'key',
+      'request',
+      'rpc',
+      'send',
+      'stoppable',
+      'suspendable',
+      'working',
+    ]);
+  },
+);
 
 await check('a call awaited late is not held up by a pending 30s sleep', async () => {
   const { value, ms } = await call('Concurrency/late/lateRegistration');
@@ -433,7 +450,7 @@ await check('failures reach their own promise; an unawaited one is harmless', as
   assert.equal((await call('Concurrency/failures/failures')).value, 'nope');
 });
 
-await check('a suspension resumes on the first of two pending operations', async () => {
+await check('[S-11, S-25, S-28, A-6] a suspension resumes on the first of two pending operations', async () => {
   const { value: answer, ms } = await call('Concurrency/suspend/suspend');
   const value = answer as { winner: string; attempts: number };
   assert.equal(value.winner, 'call');
@@ -441,7 +458,7 @@ await check('a suspension resumes on the first of two pending operations', async
   assert.ok(ms < 8000, `${ms} ms`); // the call (3s), not the sleep (20s)
 });
 
-await check('a cancellation reaches every pending operation', async () => {
+await check('[S-16, S-18, A-7] a cancellation reaches every pending operation', async () => {
   const invocationId = await start('Concurrency/cancel/cancelled');
   await sleep(500);
   const cancel = await fetch(`${ADMIN}/invocations/${invocationId}/cancel`, { method: 'PATCH' });
@@ -473,26 +490,41 @@ await check('a view: 40 lazy database reads at once', async () => {
   assert.deepEqual((await call('Concurrency/state/viewGets', 40)).value, values(40));
 });
 
-await check('a retried attempt starts over, and reads what the one before committed', async () => {
-  assert.deepEqual((await call('Concurrency/state/recovers')).value, { first: 'v0', seen: 'first', attempts: 2 });
-});
+await check(
+  '[S-6, A-12] a view reads the database as of its start: a commit made before its first read is not in it',
+  async () => {
+    await call('Concurrency/late/lateWrite');
+    const view = call('Concurrency/late/lateRead', INACTIVITY * 0.8);
+    await sleep(INACTIVITY * 0.1);
+    await call('Concurrency/late/lateWrite');
+    assert.equal((await view).value, 1, 'the view saw the commit made after it started');
+    assert.equal((await call('Concurrency/late/lateRead', 0)).value, 2, 'a view started after it');
+  },
+);
+
+await check(
+  '[S-1, S-2, S-33, A-3] a retried attempt starts over, and reads what the one before committed',
+  async () => {
+    assert.deepEqual((await call('Concurrency/state/recovers')).value, { first: 'v0', seen: 'first', attempts: 2 });
+  },
+);
 
 await check('ctx.db with statements and calls at once', async () => {
   assert.deepEqual((await call('Db/d/concurrent')).value, { h: 2, r: 3, count: 1 });
 });
 
-await check('transactions started at once queue, and ctx.db sees both', async () => {
+await check('[S-37] transactions started at once queue, and ctx.db sees both', async () => {
   assert.deepEqual((await call('Db/s/shared')).value, { seen: [0, 1], count: 2 });
 });
 
-await check('a call to ctx.db inside a transaction is refused, with a terminal error', async () => {
+await check('[S-34, S-37] a call to ctx.db inside a transaction is refused, with a terminal error', async () => {
   assert.deepEqual((await call('Db/n/nested')).value, {
     terminal: true,
     message: 'inside a transaction, use the transaction handle its body gets',
   });
 });
 
-await check("a transaction's sends reach their target", async () => {
+await check("[S-31] a transaction's sends reach their target", async () => {
   await call('Db/o/sends', 3);
   const deadline = Date.now() + 10_000;
   let marks: unknown;
@@ -505,7 +537,7 @@ await check("a transaction's sends reach their target", async () => {
 });
 
 await check(
-  'a cancellation fails one await, once; what committed is sent, and the handler compensates after it',
+  '[S-19, S-20, S-22, S-31, S-36] a cancellation fails one await, once; what committed is sent, and the handler compensates after it',
   async () => {
     for (let i = 0; i < 5; i++) {
       assert.equal((await call(`Db/cancelled-${i}/cancelledCommit`, i)).value, 1, `cancelled-${i}: cancellations seen`);
@@ -524,13 +556,13 @@ await check(
   },
 );
 
-await check('an SQL error that the handler fails with is terminal', async () => {
+await check('[S-33, S-34] an SQL error that the handler fails with is terminal', async () => {
   const started = Date.now();
   await assert.rejects(call('Db/e/sqlError'), /no such table: missing/);
   assert.ok(Date.now() - started < 5000, 'retried'); // terminal: not retried
 });
 
-await check('Restate suspended no invocation on its cancel signal alone', async () => {
+await check('[S-11, S-24] Restate suspended no invocation on its cancel signal alone', async () => {
   await assertNoneSuspendedOnCancellationAlone(ADMIN);
 });
 

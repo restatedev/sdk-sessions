@@ -1,32 +1,14 @@
-//! Node.js bindings: SQL over a key/value store implemented in JavaScript.
-//!
-//! `open` takes the store, an object `{ get, set, clear, sync, keys? }`
-//! (`Store` in `src/database.ts`). Every request goes to it through one
-//! queue, in the order it was issued, so a read sees the writes before it:
-//! Rust reaches JavaScript only through a thread-safe function, and each such
-//! function is a queue of its own, with no order across them. So there is
-//! one, [`dispatcher`], which calls the store's method a request names.
-//!
-//! `set` and `clear` queue a write; `sync` resolves once every write before it
-//! is stored. The object's state keeps writes in issue order, so a crash
-//! loses only a suffix of them (see [`KvStore`]): a statement that commits
-//! queues its writes, then resolves at one `sync`. With `keys`, a checkpoint
-//! deletes the packs no checkpoint needs; a store without keeps its garbage.
-//!
-//! Every database of the process is kept warm in one page cache
-//! ([`page_cache`]), and keeps the checkpoints it outgrows Restate with in
-//! the object store `RESTATE_SQL_OBJECT_STORE` names, if any
-//! ([`object_store`]), past the share `RESTATE_SQL_L0_BYTES` leaves Restate
-//! ([`state_options`]); a session itself, and its commits, is a
-//! [`sql::Database`].
-//!
-//! A call runs on the JavaScript thread as far as it can ([`answer`]): one
-//! that needs nothing from the store, such as SQL on cached pages or a
-//! statement inside a transaction, returns its value, or throws its error;
-//! one that waits for the store goes on in the runtime as one task that
-//! settles the promise it returns. The caller `await`s either.
-use crate::call::answer;
-use crate::vm::{Vm, VmInner};
+//! Node.js bindings of the SQL database ([`Database`], a [`sql::Database`]),
+//! opened over the attempt VM ([`open_on_vm`]) or over a JavaScript store
+//! ([`open`], for tests and tools). A JavaScript store (`Store` in
+//! `src/database.ts`) is called through one thread-safe function,
+//! [`dispatcher`]: each such function is a separate queue with no order across
+//! them, and one queue keeps requests in issue order, so a read sees the
+//! writes before it. All databases of the process share one page cache
+//! ([`page_cache`]) and, if configured, one object store ([`object_store`]).
+//! A call runs on the JavaScript thread as far as it can ([`answer`]).
+use crate::call::{Code, answer, coded, hand_over};
+use crate::vm::{Vm, VmInner, WaitFailure, Waited};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use napi::bindgen_prelude::*;
@@ -45,7 +27,6 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// What a request to the store does: the store's method it calls.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
     Get = 0,
@@ -79,11 +60,10 @@ type Args = FnArgs<(u32, String, Option<Buffer>)>;
 type Reply = Option<Either<Uint8Array, Vec<String>>>;
 type Dispatch = ThreadsafeFunction<Args, Promise<Reply>, Args, Status, false, true>;
 
-/// The queue that every request to `store` goes through: one function, run
-/// on the JavaScript thread, that calls the store's method for the request,
-/// with the store as `this`; a method that answers may answer a value or a
-/// promise of it. A failed write cannot fail its caller, which has moved on:
-/// the next `sync`, and every one after it, rejects with its error.
+/// The one queue for every request to `store`: a function on the JavaScript
+/// thread that calls the requested store method with the store as `this`. A
+/// failed write cannot fail its caller, which has moved on, so the next
+/// `sync`, and every one after it, rejects with its error.
 fn dispatcher(env: &Env, store: Object) -> Result<Dispatch> {
     let failure = RefCell::new(None::<Error>);
     let dispatch = env.create_function_from_closure::<Args, _, _>("dispatch", move |ctx| {
@@ -109,7 +89,7 @@ fn dispatcher(env: &Env, store: Object) -> Result<Dispatch> {
             }
             return unsafe { <()>::to_napi_value(ctx.env.raw(), ()) };
         }
-        // `Promise`, a function, as the object `resolve` is called on.
+        // `Promise.resolve(result)`: a method may answer a value or a promise.
         let promise: Object = ctx
             .env
             .get_global()?
@@ -145,10 +125,8 @@ fn call(object: &Object, name: &str, args: &[sys::napi_value]) -> Result<sys::na
     Ok(result)
 }
 
-/// The JavaScript store's queue.
 struct JsQueue {
     dispatch: Dispatch,
-    /// Whether the store has `keys`.
     lists_keys: bool,
 }
 
@@ -229,47 +207,44 @@ impl KvStore for JsQueue {
     }
 }
 
-/// The VM a store's command acts on, and what issuing one answers.
 type CoreVm = restate_sdk_shared_core::explicit_recovery::CoreExplicitRecoveryVM;
 type VmResult = std::result::Result<NotificationHandle, restate_sdk_shared_core::Error>;
-/// The ack of a write that asked for one.
-type Acked = futures::channel::oneshot::Receiver<
-    std::result::Result<VmValue, restate_sdk_shared_core::Error>,
->;
+type Acked = futures::channel::oneshot::Receiver<Waited>;
+
+/// The error text of a wait that failed because the attempt is over.
+/// JavaScript tells it by the code [`Code::AttemptOver`], not by this text.
+const ATTEMPT_OVER: &str = "restate-sessions: the attempt is over";
 
 /// The state key a sync clears with an ack, under the prefix tooling hides.
 const SYNC_KEY: &str = "v22/sync";
 /// The name the listing of the keys is given, under the same prefix.
 const KEYS_NAME: &str = "v22/keys";
 
-/// The store of a session's database over the attempt's VM ([`crate::vm`]):
-/// its reads, writes, listing and acks are the VM's commands, awaited here in
-/// Rust, so none of them reaches JavaScript.
-///
-/// JavaScript is still called at one point: a committing transaction's sends,
-/// which it makes between the commit's write of the head and the wait for that
-/// write's ack. That is the store's `sync`, which `src/database.ts` wraps to
-/// run what the transaction gave `withCommit`.
+/// The store of a session database over the attempt VM: reads, writes, the
+/// key listing and acks are VM commands awaited here in Rust. JavaScript is
+/// called at one point, through the store `sync`: the `withCommit` work (the
+/// outbox in `src/session.ts`), between the head write and the wait for its ack.
 struct VmStore {
     vm: Arc<Mutex<VmInner>>,
-    /// The commit hook: the store's `sync`, on JavaScript's thread.
+    /// The commit hook: the store `sync`, on the JavaScript thread.
     dispatch: Dispatch,
-    /// The database beside the object's own, if this is one: its keys are
-    /// named apart (see `beside` in `src/session.ts`).
+    /// A database beside the object database, with keys named apart.
     name: Option<String>,
-    /// A view: it reads beside the owner and writes nothing.
     reader: bool,
     /// The writes issued, and how many of them an ack covers.
     issued: AtomicU64,
     synced: AtomicU64,
-    /// Whether the commit in flight has work for JavaScript to run at its sync
-    /// (`withCommit`): set by `Database::commit`, which JavaScript tells. A
-    /// commit with none skips the hop, which would only run an empty function.
+    /// Whether the commit in flight has `withCommit` work, as `Database::commit`
+    /// was told. Without work, the hop to JavaScript is skipped.
     hook: AtomicBool,
+    /// A wait failed, or a command was refused as it was issued, because the
+    /// attempt is over, and no failed call reported it yet: the next failing
+    /// call gets [`Code::AttemptOver`].
+    over: AtomicBool,
 }
 
 impl VmStore {
-    /// The object's state key of the database's `key`.
+    /// The object state key of the database `key` (see `beside` in `src/session.ts`).
     fn key(&self, key: &str) -> String {
         match &self.name {
             None => key.to_owned(),
@@ -280,7 +255,7 @@ impl VmStore {
         }
     }
 
-    /// `key` back, if it is this database's; `None` for any other of the object's.
+    /// Undoes [`Self::key`]; `None` for a key of another database.
     fn unbeside(&self, key: &str) -> Option<String> {
         let Some(name) = &self.name else {
             return Some(key.to_owned());
@@ -292,31 +267,48 @@ impl VmStore {
             .map(|rest| format!("{}{rest}", &key[..at]))
     }
 
-    /// The notification of the command `act` issues. Issuing it and waiting
-    /// for it are one critical section (see [`Vm::issue_and_wait`]).
+    /// Issue a command and wait for its notification ([`Vm::issue_and_wait`]).
     async fn wait(&self, act: impl FnOnce(&mut CoreVm) -> VmResult) -> io::Result<VmValue> {
-        let receiver = Vm::issue_and_wait(&self.vm, act).map_err(io_error)?;
-        match receiver.await {
+        let receiver = Vm::issue_and_wait(&self.vm, act).map_err(|e| self.refused(e))?;
+        self.waited(receiver.await)
+    }
+
+    /// The value of a wait, or its failure. Notes a failure at the end of the attempt.
+    fn waited(
+        &self,
+        waited: std::result::Result<Waited, futures::channel::oneshot::Canceled>,
+    ) -> io::Result<VmValue> {
+        match waited {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => Err(io_error(error)),
+            Ok(Err(WaitFailure::Over)) => {
+                self.over.store(true, Ordering::SeqCst);
+                Err(io_error(ATTEMPT_OVER))
+            }
+            Ok(Err(WaitFailure::Failed(error))) => Err(io_error(error)),
             Err(_) => Err(io_error("the attempt ended")),
         }
     }
 
-    /// Issue a write that asks for no ack; its count, for the sync that covers
-    /// it. The VM answers such a write at once, and nothing waits for that
-    /// answer, so it is dropped here rather than crossing into JavaScript.
+    /// A command the VM refused as it was issued. A VM that was shut down
+    /// refuses every command: noted as the end of the attempt, as a wait it cut.
+    fn refused(&self, error: restate_sdk_shared_core::Error) -> io::Error {
+        if error.is_suspended_error() {
+            self.over.store(true, Ordering::SeqCst);
+        }
+        io_error(error)
+    }
+
+    /// Issue a write with no ack ([`Vm::issue_and_discard`]); its count, for the covering sync.
     fn write(&self, act: impl FnOnce(&mut CoreVm) -> VmResult) -> io::Result<u64> {
         self.writable()?;
-        Vm::issue_and_discard(&self.vm, act).map_err(io_error)?;
+        Vm::issue_and_discard(&self.vm, act).map_err(|e| self.refused(e))?;
         Ok(self.issued.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
-    /// Issue a write that asks to be acked: its count, and the ack to await.
-    /// The waiter is registered with the command, under one lock.
+    /// Issue a write that asks for an ack: its count, and the ack to await.
     fn write_acked(&self, act: impl FnOnce(&mut CoreVm) -> VmResult) -> io::Result<(u64, Acked)> {
         self.writable()?;
-        let receiver = Vm::issue_and_wait(&self.vm, act).map_err(io_error)?;
+        let receiver = Vm::issue_and_wait(&self.vm, act).map_err(|e| self.refused(e))?;
         Ok((self.issued.fetch_add(1, Ordering::SeqCst) + 1, receiver))
     }
 
@@ -327,20 +319,14 @@ impl VmStore {
         }
     }
 
-    /// Wait for the ack of the write `issued`: every write up to it is stored
-    /// when it comes, since Restate acks a write only after those before it.
+    /// Wait for the ack of write `issued`, which Restate sends after every earlier write is stored.
     async fn stored(&self, issued: u64, acked: Acked) -> io::Result<()> {
-        match acked.await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) => return Err(io_error(error)),
-            Err(_) => return Err(io_error("the attempt ended")),
-        }
+        self.waited(acked.await)?;
         self.synced.fetch_max(issued, Ordering::SeqCst);
         Ok(())
     }
 
-    /// What a commit runs on JavaScript before it waits for its ack: the
-    /// committing transaction's sends.
+    /// The `withCommit` work, run on JavaScript before the commit waits for its ack.
     async fn committing(&self) -> io::Result<()> {
         if !self.hook.load(Ordering::SeqCst) {
             return Ok(());
@@ -382,8 +368,7 @@ impl KvStore for VmStore {
             .map(drop)
     }
 
-    /// The head of a flush, written and synced in one: Restate acks a write
-    /// only once the writes before it are stored, so its ack is the sync.
+    /// The head of a flush, written and synced in one: its ack covers the earlier writes.
     fn put_and_sync<'a>(&'a self, key: &'a str, value: Bytes) -> BoxFuture<'a, io::Result<()>> {
         let named = self.key(key);
         // Issued now, as a put is.
@@ -439,19 +424,26 @@ impl KvStore for VmStore {
     }
 }
 
-/// A failure of the database as JavaScript gets it: one a retry would repeat
-/// ([`sql::Refused`]) has the code `InvalidArg`, which `src/database.ts`
-/// tells apart, as it may have ended the session.
-fn error(error: Box<dyn std::error::Error + Send + Sync>) -> Error {
-    match error.is::<sql::Refused>() {
-        true => Error::new(Status::InvalidArg, error.to_string()),
-        false => Error::from_reason(error.to_string()),
-    }
+type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A database failure for JavaScript, told apart by its code:
+/// [`Code::Refused`] for one a retry would repeat ([`sql::Refused`]), which
+/// may have ended the session; [`Code::AttemptOver`] for the first failure
+/// after a store wait failed at the end of the attempt, unless `db` is usable.
+fn failure(error: BoxError, store: Option<&VmStore>, db: Option<&sql::Database>) -> Error<Code> {
+    let over = store.is_some_and(|store| store.over.swap(false, Ordering::SeqCst));
+    let code = if error.is::<sql::Refused>() {
+        Code::Refused
+    } else if over && db.is_none_or(|db| !db.is_usable()) {
+        Code::AttemptOver
+    } else {
+        Code::Status(Status::GenericFailure)
+    };
+    Error::new(code, error.to_string())
 }
 
-/// Sets the hook of a VM's store back to `true` (the hop is made) when it is
-/// dropped: as the commit it was set for ends, however it ends, even if the
-/// call panics or is dropped without running.
+/// Sets the store hook back to `true` when dropped: when the commit ends,
+/// however it ends, even if the call panics or never runs.
 struct HookReset(Option<Arc<VmStore>>);
 
 impl Drop for HookReset {
@@ -462,20 +454,27 @@ impl Drop for HookReset {
     }
 }
 
-/// One session of a namespace's database (see [`sql::Database`]): every
-/// SQL commit is durable when its call resolves.
+/// One session of a namespace database. A commit is durable when its call resolves.
 #[napi]
-pub struct Database(Arc<sql::Database>, Option<Arc<VmStore>>);
+pub struct Database(Arc<Session>);
 
-/// The page cache shared by the process's databases: 256 MiB of memory and
-/// 1 GiB of disk, in a file under the temporary directory, or the file
-/// `RESTATE_SQL_CACHE_FILE` names. `RESTATE_SQL_CACHE_MEMORY` and
-/// `RESTATE_SQL_CACHE_DISK` set its sizes (bytes, or with KiB, MiB or GiB);
-/// the memory one also bounds the namespaces' states and the parked engines
-/// it keeps, so a small cache is a cold one. `RESTATE_SQL_CACHE=off` (or `0`,
-/// `false`, `no`) opens every database without a cache (`None`): each session
-/// reads what it needs from the store. A size that is not one fails every
-/// open, with its message: the process serves, and every invocation retries.
+/// A session and its VM store, if any, behind one `Arc` that a call clones once.
+struct Session {
+    db: sql::Database,
+    vm_store: Option<Arc<VmStore>>,
+}
+
+impl Session {
+    fn failure(&self, error: BoxError) -> Error<Code> {
+        failure(error, self.vm_store.as_deref(), Some(&self.db))
+    }
+}
+
+/// The process page cache: 256 MiB of memory and 1 GiB of disk (a temporary
+/// file, or `RESTATE_SQL_CACHE_FILE`), sized by `RESTATE_SQL_CACHE_MEMORY` and
+/// `RESTATE_SQL_CACHE_DISK`. The memory budget also bounds namespace states and
+/// parked engines. `RESTATE_SQL_CACHE=off` (`0`, `false`, `no`) disables it.
+/// An invalid size fails every open: the process serves, invocations retry.
 async fn page_cache() -> io::Result<Option<PageCache>> {
     static CACHE: futures::lock::Mutex<Option<Option<PageCache>>> = futures::lock::Mutex::new(None);
     let mut cache = CACHE.lock().await;
@@ -489,7 +488,7 @@ async fn page_cache() -> io::Result<Option<PageCache>> {
     Ok(cache.insert(opened).clone())
 }
 
-/// The page cache's configuration, from the environment: `None` when it is off.
+/// The page cache configuration from the environment; `None` when it is off.
 fn cache_config() -> io::Result<Option<PageCacheConfig>> {
     let off = var("RESTATE_SQL_CACHE").map(|v| v.to_ascii_lowercase());
     if matches!(off.as_deref(), Some("off" | "0" | "false" | "no")) {
@@ -504,14 +503,11 @@ fn cache_config() -> io::Result<Option<PageCacheConfig>> {
     }))
 }
 
-/// The environment variable `name`, unless unset or empty.
 fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-/// The size the environment variable `name` gives, if set: bytes, or with
-/// KiB, MiB or GiB ([`state::parse_size`]). One that is not a size is an
-/// error that says so.
+/// The size in variable `name`: bytes, or with KiB, MiB or GiB ([`state::parse_size`]).
 fn size(name: &str) -> io::Result<Option<usize>> {
     let Some(value) = var(name) else {
         return Ok(None);
@@ -524,22 +520,12 @@ fn size(name: &str) -> io::Result<Option<usize>> {
     }
 }
 
-/// How the process's databases flush: shared-core's defaults
-/// ([`StateOptions::default`]), with L0's share from `RESTATE_SQL_L0_BYTES`,
-/// read once: a database keeps its checkpoints' packs in the object's state
-/// (L0) until they hold this many bytes, and the checkpoint after that moves
-/// them, with its own, to the object store ([`StateOptions::l0_bytes`], 4
-/// MiB by default; bytes, or with KiB, MiB or GiB). `0` puts every
-/// checkpoint's pack in the object store. Without an object store it changes
-/// nothing: every pack stays in the state. A size that is not one fails
-/// every open, with its message, as a page cache size that is not one does.
-///
-/// It may differ from one process, or open, to the next: it never changes
-/// what is stored, only where the next checkpoint puts its pack. Every
-/// pack's name says its tier, which is where reads and garbage collection
-/// look for it, so a lower one moves what L0 holds at the next checkpoint,
-/// and a higher one keeps more packs in the state from then on; packs never
-/// move back from the object store.
+/// Shared-core defaults with [`StateOptions::l0_bytes`] from
+/// `RESTATE_SQL_L0_BYTES` (read once, 4 MiB by default): packs stay in the
+/// object state (L0) until they hold this many bytes, then the next checkpoint
+/// moves them to the object store (if any). `0` sends every pack there. Each
+/// pack name records its tier, so the value may differ between processes.
+/// Packs never move back. An invalid size fails every open.
 fn state_options() -> io::Result<StateOptions> {
     static L0_BYTES: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
     let mut l0 = L0_BYTES
@@ -559,11 +545,9 @@ fn state_options() -> io::Result<StateOptions> {
     })
 }
 
-/// The process's object store, the one `RESTATE_SQL_OBJECT_STORE` names
-/// ([`ObjectStoreL1::from_env`]), made once: `None` without one. Its
-/// databases share it, and its HTTP client. A `RESTATE_SQL_OBJECT_STORE`
-/// that names none fails every open, with its message, as a page cache size
-/// that is not one does.
+/// The object store named by `RESTATE_SQL_OBJECT_STORE`
+/// ([`ObjectStoreL1::from_env`]), made once and shared with its HTTP client;
+/// `None` without one. An invalid value fails every open.
 fn object_store() -> io::Result<Option<ObjectStoreL1>> {
     static L1: std::sync::Mutex<Option<Option<ObjectStoreL1>>> = std::sync::Mutex::new(None);
     let mut l1 = L1.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -573,51 +557,43 @@ fn object_store() -> io::Result<Option<ObjectStoreL1>> {
     Ok(l1.insert(ObjectStoreL1::from_env()?).clone())
 }
 
-/// Open the database of `namespace` over the attempt's VM: its state is read
-/// and written as the VM's commands ([`VmStore`]), and `store` is called only
-/// at a commit, through its `sync`, to make the committing transaction's
-/// sends. `name` names a database beside the object's own.
-#[napi(
-    ts_args_type = "namespace: string, store: Store, vm: Vm, name?: string, reader?: boolean",
-    ts_return_type = "Promise<Database>"
-)]
+/// Open over the attempt VM ([`VmStore`]); `store` is called only through its
+/// `sync` at a commit. `name` names a database beside the object database.
+#[napi]
 pub(crate) fn open_on_vm<'env>(
     env: &'env Env,
     namespace: String,
     store: Object<'env>,
     vm: &Vm,
     name: Option<String>,
-    reader: Option<bool>,
-) -> Result<PromiseRaw<'env, Database>> {
+    reader: bool,
+) -> Result<PromiseRaw<'env, Database>, Code> {
     let store = Arc::new(VmStore {
         vm: vm.inner(),
-        dispatch: dispatcher(env, store)?,
+        dispatch: dispatcher(env, store).map_err(coded)?,
         name,
-        reader: reader == Some(true),
+        reader,
         issued: AtomicU64::new(0),
         synced: AtomicU64::new(0),
         hook: AtomicBool::new(true),
+        over: AtomicBool::new(false),
     });
     open_with(env, namespace, store.clone(), Some(store), reader)
 }
 
-/// Open the database of `namespace` over `store` (see the module's doc),
-/// kept warm in the process's page cache, with its packs past L0
-/// ([`state_options`]) in the process's object store; see
-/// [`sql::Open::reader`] for a `reader`.
-#[napi(
-    ts_args_type = "namespace: string, store: Store, reader?: boolean",
-    ts_return_type = "Promise<Database>"
-)]
+/// Open over a JavaScript `store`. See [`sql::Open::reader`] for `reader`.
+#[napi]
 pub(crate) fn open<'env>(
     env: &'env Env,
     namespace: String,
     store: Object<'env>,
-    reader: Option<bool>,
-) -> Result<PromiseRaw<'env, Database>> {
-    let lists_keys =
-        store.get_named_property::<Unknown>("keys")?.get_type()? == ValueType::Function;
-    let dispatch = dispatcher(env, store)?;
+    reader: bool,
+) -> Result<PromiseRaw<'env, Database>, Code> {
+    let lists_keys = (store.get_named_property::<Unknown>("keys"))
+        .and_then(|keys| keys.get_type())
+        .map_err(coded)?
+        == ValueType::Function;
+    let dispatch = dispatcher(env, store).map_err(coded)?;
     let store = Arc::new(JsQueue {
         dispatch,
         lists_keys,
@@ -625,164 +601,156 @@ pub(crate) fn open<'env>(
     open_with(env, namespace, store, None, reader)
 }
 
-/// Open `namespace`'s database over `store`, kept warm in the process's page
-/// cache, with its packs past L0 in the process's object store.
+/// Open over `store`, with the process page cache and object store.
 fn open_with<'env>(
     env: &'env Env,
     namespace: String,
     store: Arc<dyn KvStore + Send + Sync>,
     vm_store: Option<Arc<VmStore>>,
-    reader: Option<bool>,
-) -> Result<PromiseRaw<'env, Database>> {
-    env.spawn_future(async move {
-        let mut open = sql::Database::open(store).options(state_options()?);
-        if let Some(cache) = page_cache().await? {
+    reader: bool,
+) -> Result<PromiseRaw<'env, Database>, Code> {
+    hand_over(env, async move {
+        let fail = |error: BoxError| failure(error, vm_store.as_deref(), None);
+        let mut open =
+            sql::Database::open(store).options(state_options().map_err(|e| fail(e.into()))?);
+        if let Some(cache) = page_cache().await.map_err(|e| fail(e.into()))? {
             open = open.cached(&cache, &namespace);
         }
-        if let Some(l1) = object_store()? {
+        if let Some(l1) = object_store().map_err(|e| fail(e.into()))? {
             open = open.checkpoints(Arc::new(l1.blobs(&namespace)));
         }
-        if reader == Some(true) {
+        if reader {
             open = open.reader();
         }
-        Ok(Database(Arc::new(open.await.map_err(error)?), vm_store))
+        let db = open.await.map_err(fail)?;
+        Ok(Database(Arc::new(Session { db, vm_store })))
     })
 }
 
 #[napi]
 impl Database {
-    /// Run SQL (one or more statements; parameters bind to a single one) and
-    /// return the rows of its last statement, with its column names. A
-    /// commit is durable when this resolves.
-    #[napi(
-        ts_args_type = "sql: string, params?: SqlValue[]",
-        ts_return_type = "Answer<{ columns: string[]; rows: SqlValue[][] }>"
-    )]
+    /// Run SQL (parameters bind to a single statement) and return the rows of the
+    /// last statement. A commit is durable when this resolves.
+    #[napi]
     pub fn query_columns<'env>(
         &self,
         env: &'env Env,
         sql: String,
         params: Option<Vec<SqlValue>>,
-    ) -> Result<Either<QueryResult, PromiseRaw<'env, QueryResult>>> {
-        let db = self.0.clone();
-        answer(env, async move { rows_of(&db, &sql, params).await })
+    ) -> Result<Either<QueryResult, PromiseRaw<'env, QueryResult>>, Code> {
+        let session = self.0.clone();
+        answer(env, async move { rows_of(&session, &sql, params).await })
     }
 
-    /// [`Self::query_columns`] after `before`, SQL that runs first, each
-    /// statement as a call of its own would run it (no parameters), in the
-    /// same call to the addon: the rows are those of `sql`. A statement that
-    /// fails ends the call with its error, and the ones after it do not run.
-    /// Several calls in one spare their crossings of the addon and their
-    /// threads' hand-offs; the SQL run, and its order, are what the same calls
-    /// made one by one would run.
-    #[napi(
-        ts_args_type = "before: string[], sql: string, params?: SqlValue[]",
-        ts_return_type = "Answer<{ columns: string[]; rows: SqlValue[][] }>"
-    )]
+    /// [`Self::query_columns`] after the statements in `before`, each run as a
+    /// separate call would run it, in one addon call. The first failure ends it.
+    #[napi]
     pub fn query_columns_after<'env>(
         &self,
         env: &'env Env,
         before: Vec<String>,
         sql: String,
         params: Option<Vec<SqlValue>>,
-    ) -> Result<Either<QueryResult, PromiseRaw<'env, QueryResult>>> {
-        let db = self.0.clone();
+    ) -> Result<Either<QueryResult, PromiseRaw<'env, QueryResult>>, Code> {
+        let session = self.0.clone();
         answer(env, async move {
             for statement in &before {
-                db.query_columns(statement, None).await.map_err(error)?;
+                (session.db.query_columns(statement, None).await)
+                    .map_err(|e| session.failure(e))?;
             }
-            rows_of(&db, &sql, params).await
+            rows_of(&session, &sql, params).await
         })
     }
 
-    /// See [`sql::Database::begin`].
-    #[napi(ts_return_type = "Answer<void>")]
-    pub fn begin<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>> {
-        let db = self.0.clone();
-        answer(env, async move { db.begin().await.map_err(error) })
+    #[napi]
+    pub fn begin<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>, Code> {
+        let session = self.0.clone();
+        answer(env, async move {
+            session.db.begin().await.map_err(|e| session.failure(e))
+        })
     }
 
-    /// See [`sql::Database::commit`]: `records` by name.
-    ///
-    /// On the VM, `with_commit` says whether the committing transaction gave
-    /// `withCommit` work: without it (`false`) the commit does not call
-    /// JavaScript at its sync. Absent, it does.
-    #[napi(
-        ts_args_type = "records?: Record<string, Buffer>, withCommit?: boolean",
-        ts_return_type = "Answer<void>"
-    )]
+    /// On the VM, `with_commit` says whether there is `withCommit` work; without
+    /// it, the commit does not call JavaScript.
+    #[napi]
     pub fn commit<'env>(
         &self,
         env: &'env Env,
-        records: Option<HashMap<String, Buffer>>,
-        with_commit: Option<bool>,
-    ) -> Result<Either<(), PromiseRaw<'env, ()>>> {
-        let records: Vec<_> = (records.unwrap_or_default().into_iter())
+        records: HashMap<String, Buffer>,
+        with_commit: bool,
+    ) -> Result<Either<(), PromiseRaw<'env, ()>>, Code> {
+        let records: Vec<_> = (records.into_iter())
             .map(|(name, value)| (name, Bytes::copy_from_slice(&value)))
             .collect();
-        let db = self.0.clone();
-        let vm_store = self.1.clone();
+        let session = self.0.clone();
+        let vm_store = session.vm_store.clone();
         if let Some(store) = &vm_store {
-            store
-                .hook
-                .store(with_commit != Some(false), Ordering::SeqCst);
+            store.hook.store(with_commit, Ordering::SeqCst);
         }
         let reset = HookReset(vm_store);
         answer(env, async move {
             let _reset = reset;
-            db.commit(records).await.map_err(error)
+            session
+                .db
+                .commit(records)
+                .await
+                .map_err(|e| session.failure(e))
         })
     }
 
-    /// See [`sql::Database::rollback`].
-    #[napi(ts_return_type = "Answer<void>")]
-    pub fn rollback<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>> {
-        let db = self.0.clone();
-        answer(env, async move { db.rollback().await.map_err(error) })
+    #[napi]
+    pub fn rollback<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>, Code> {
+        let session = self.0.clone();
+        answer(env, async move {
+            session.db.rollback().await.map_err(|e| session.failure(e))
+        })
     }
 
-    /// See [`sql::Database::is_usable`].
     #[napi]
     pub fn is_usable(&self) -> bool {
-        self.0.is_usable()
+        self.0.db.is_usable()
     }
 
-    /// See [`sql::Database::record`].
-    #[napi(ts_return_type = "Answer<Buffer>")]
+    #[napi]
     pub fn record<'env>(
         &self,
         env: &'env Env,
         name: String,
-    ) -> Result<Either<Buffer, PromiseRaw<'env, Buffer>>> {
-        let db = self.0.clone();
+    ) -> Result<Either<Buffer, PromiseRaw<'env, Buffer>>, Code> {
+        let session = self.0.clone();
         answer(env, async move {
-            let value = db.record(&name).await.map_err(error)?;
+            let value = session
+                .db
+                .record(&name)
+                .await
+                .map_err(|e| session.failure(e))?;
             Ok(Buffer::from(value.to_vec()))
         })
     }
 
-    /// See [`sql::Database::save`].
-    #[napi(ts_return_type = "Answer<void>")]
-    pub fn save<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>> {
-        let db = self.0.clone();
-        answer(env, async move { db.save().await.map_err(error) })
+    #[napi]
+    pub fn save<'env>(&self, env: &'env Env) -> Result<Either<(), PromiseRaw<'env, ()>>, Code> {
+        let session = self.0.clone();
+        answer(env, async move {
+            session.db.save().await.map_err(|e| session.failure(e))
+        })
     }
 
-    /// See [`sql::Database::close`].
     #[napi]
     pub async fn close(&self) {
-        self.0.close().await
+        self.0.db.close().await
     }
 }
 
-/// `sql` run on `db`, with its parameters: its rows with their column names.
+/// Run `sql` on `session`: its rows with their column names.
 async fn rows_of(
-    db: &sql::Database,
+    session: &Session,
     sql: &str,
     params: Option<Vec<SqlValue>>,
-) -> Result<QueryResult> {
+) -> Result<QueryResult, Code> {
     let params = params.map(|params| params.into_iter().map(|p| p.0).collect());
-    let (columns, rows) = db.query_columns(sql, params).await.map_err(error)?;
+    let (columns, rows) =
+        (session.db.query_columns(sql, params).await).map_err(|e| session.failure(e))?;
     Ok(QueryResult {
         columns,
         rows: rows

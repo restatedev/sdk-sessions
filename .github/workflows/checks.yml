@@ -36,43 +36,30 @@ jobs:
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm -r --workspace-concurrency=1 test
-      # pi's commits batched between effects (the `commits: 'effects'` option,
-      # not the default): the agents' tests again, with the option's mode as
-      # the default of the tests.
-      - run: pnpm --filter @restatedev/agents test
-        env:
-          PI_COMMITS: effects
       # Against the Restate server @restatedev/restate-server installs: the
-      # explicit recovery VM, Restate's agent tools, steering, and the agents
-      # and sessions through crashes (`test/faults.ts` aborts at the VM's
-      # boundary).
+      # explicit recovery VM, a session object across deployments, and the
+      # sessions through crashes (`test/faults.ts` aborts at the VM's boundary).
       - run: pnpm --filter e2e concurrency
       - run: pnpm --filter e2e versions
-      - run: pnpm --filter e2e tools
-      - run: pnpm --filter e2e steering
-      - run: pnpm --filter e2e agentlib
       - run: pnpm --filter e2e crash
-      # The same two with pi's commits batched between effects.
-      - run: pnpm --filter e2e steering
-        env:
-          PI_COMMITS: effects
-      - run: pnpm --filter e2e crash
-        env:
-          PI_COMMITS: effects
       # A deployment that verifies request signatures, which every `connect` is.
       - run: pnpm --filter e2e identity
       # Session objects on the explicit recovery VM, and whether an attempt's
       # VM is freed once the attempt ends.
       - run: pnpm --filter e2e explicit-recovery
       - run: pnpm --filter e2e leak
-      # A failed crash run keeps its services' and the server's logs, and a
-      # failed explicit-recovery run its server's log.
+      # A turn of pi, LangGraph and OpenCode (scripted models) kept alive,
+      # suspended, cancelled, crashed and failed, as docs/semantics.md says.
+      - run: pnpm --filter e2e turns
+      # A failed crash run keeps its services' and the server's logs, a failed
+      # turns run the same, and a failed explicit-recovery run its server's log.
       - if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-logs
           path: |
             /tmp/restate-sessions-examples-*
+            /tmp/restate-sessions-turns-*
             /tmp/recovery-*/server.log
           if-no-files-found: ignore
 

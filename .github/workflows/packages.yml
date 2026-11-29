@@ -13,7 +13,7 @@ on:
     branches: [main]
     paths: &paths
       - packages/sessions/**
-      - packages/agents/**
+      - packages/ai/**
       - packages/e2e/packaging.ts
       - packages/e2e/package.json
       - package.json
@@ -79,7 +79,7 @@ jobs:
         run: |
           for addon in addons/addon-*; do mv "$addon/sessions.node" "packages/sessions/npm/${addon#addons/addon-}/"; done
           for package in packages/sessions/npm/*/; do test -f "$package/sessions.node" || { echo "no addon in $package"; exit 1; }; done
-      - run: pnpm --filter ./packages/sessions --filter ./packages/agents --filter './packages/sessions/npm/*' pack --pack-destination "$PWD/packages-out"
+      - run: pnpm --filter ./packages/sessions --filter ./packages/ai --filter './packages/sessions/npm/*' pack --pack-destination "$PWD/packages-out"
       - run: ls -l packages-out
       - uses: actions/upload-artifact@v4
         with:
