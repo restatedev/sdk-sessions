@@ -131,11 +131,6 @@ export const sqlMetadata = {
   'dev.restate.tooling.journal.hidden.name.prefix': 'v22/',
 };
 
-// The handler options of every handler: explicit recovery, which runs a
-// retried attempt from the start, since a later attempt makes different
-// reads than a replayed journal would have.
-export const recovery = () => restate.internal.explicitRecovery();
-
 /** The SDK's runtime context, as far as the session needs it beyond its public type. */
 type Runtime = { invocationEndPromise: SqlHost['invocationEndPromise']; defaultSerde: SqlHost['defaultSerde'] };
 
@@ -370,7 +365,7 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
         'Put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
     );
   }
-  const opts = { ...options, ...recovery() } as HandlerOptions;
+  const opts = options as HandlerOptions;
   const explicit = (options as HandlerOptions).explicitCancellation === true;
   const serdes = options as {
     input?: Serde<unknown>;

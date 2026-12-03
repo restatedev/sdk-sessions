@@ -467,9 +467,9 @@ is not a size fails every open with its message.
 **No journal replay.** On a retry or a resume, the SDK normally replays the
 journal: each operation returns its recorded result, and must match it.
 That can't work here, because a later attempt makes different reads,
-depending on what the page cache holds. With explicit recovery
-(`restate.internal.explicitRecovery()`, which every session handler and view
-has), the attempt skips the recorded journal, and the handler runs again
+depending on what the page cache holds. A session object's invocations run
+on shared-core's explicit recovery VM instead, so the attempt skips the
+recorded journal, and the handler runs again
 from the start against the state as it is. Recovery is then up to the storage:
 opening the database reads the head, so a commit the crashed attempt didn't
 finish is as if it never started.
