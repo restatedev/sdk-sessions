@@ -8,8 +8,11 @@ allowBuilds:
   '@parcel/watcher': true
   # restate-server's usage analytics: not run.
   '@scarf/scarf': false
+  # testcontainers' ssh2 and its optional native speed-up: not built, the JS fallback is enough.
+  cpu-features: false
   esbuild: true
   protobufjs: true
+  ssh2: false
   tree-sitter-bash: true
   tree-sitter-powershell: true
 # Releases newer than pnpm's minimum age, taken on purpose: the Restate SDK, agentlib and pi.

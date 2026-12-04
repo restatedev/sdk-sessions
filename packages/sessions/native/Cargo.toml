@@ -22,7 +22,10 @@ napi-derive = "3"
 # call (sdk-shared-core#120).
 # 8.7.3: a SQL call polled outside a task runs in place; compiled statements
 # are shared between the sessions of one schema (sdk-shared-core#123).
-restate-sdk-shared-core = { version = "8.7.3", features = [
+# The explicit recovery protocol (version 1): the core at the main commit with the
+# new VM (`explicit_recovery`), until it is released. The prototype VM this
+# addon bound before is gone from it.
+restate-sdk-shared-core = { git = "https://github.com/restatedev/sdk-shared-core", rev = "bfa0347720e74e340e745bdb32ebbe398fa8e2ea", version = "8.7.4", features = [
   "sql",
   "object_store_aws",
   "object_store_gcp",

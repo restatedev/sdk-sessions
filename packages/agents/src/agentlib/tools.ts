@@ -17,7 +17,7 @@ import {
   type Tool as LibTool,
   type ToolContext as LibToolContext,
 } from '@restatedev/agentlib';
-import type { SessionContext } from '@restatedev/sessions';
+import type { SessionContext, SessionRequest } from '@restatedev/sessions';
 import { call, run, send, serde, type Operation } from '@restatedev/restate-sdk-gen';
 import { sdk as restate } from '@restatedev/sessions/internal';
 import type { z } from 'zod';
@@ -322,6 +322,9 @@ const NO_DATABASE = 'an agentlib agent keeps its conversation in its state, with
 const CALLS_INSTEAD =
   "give the agent Restate's tools (call, send, workflow, subagent) or agentlib's own";
 
+const EXPLICIT_RECOVERY_ONLY =
+  "an agentlib agent runs on Restate's journaled context, not a session object's attempt";
+
 /** Throws the error for a `tool()` that reached for `what`, saying what to use `instead`. */
 function missing(what: string, instead: string): never {
   throw new restate.TerminalError(`${MISSING} ${what}: ${instead}`);
@@ -333,7 +336,12 @@ function missing(what: string, instead: string): never {
  * use instead.
  */
 function sessionOf(ctx: restate.ObjectContext): SessionContext {
-  const request = ctx.request();
+  // The SDK's journaled context counts no attempts.
+  const request = Object.freeze(
+    Object.defineProperty({ ...ctx.request() }, 'attempt', {
+      get: (): never => missing('ctx.request.attempt', EXPLICIT_RECOVERY_ONLY),
+    }) as SessionRequest,
+  );
   return Object.freeze({
     key: ctx.key,
     request,
@@ -351,5 +359,7 @@ function sessionOf(ctx: restate.ObjectContext): SessionContext {
     },
     // An agentlib agent runs on the SDK's journaled context, which has no `working`: the work just runs.
     working: <T>(fn: () => T | Promise<T>) => (async () => fn())(),
+    // Nor is it on the explicit recovery protocol: a span just runs.
+    span: <T>(_name: string, fn: () => Promise<T>) => fn(),
   });
 }

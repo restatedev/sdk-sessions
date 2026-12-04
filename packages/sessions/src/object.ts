@@ -16,7 +16,12 @@
 //     },
 //   });
 import * as restate from '@restatedev/restate-sdk';
-import type { Serde, VirtualObjectDefinition } from '@restatedev/restate-sdk-core';
+import {
+  type Duration,
+  millisOrDurationToMillis,
+  type Serde,
+  type VirtualObjectDefinition,
+} from '@restatedev/restate-sdk-core';
 import { type CallOptions, type Rpc, rpcOf, type Send, sendOf, type Target } from './calls.ts';
 import type { DatabaseReader, Store, Working } from './database.ts';
 import { ensureOf, ensuring, Schema, type Step } from './schema.ts';
@@ -24,6 +29,10 @@ import { patchEndpoint } from './endpoint.ts';
 import { Link } from './link.ts';
 import { holding, Scope, scopeOf } from './scope.ts';
 import { type Database, Attempt, type ObjectConfig, type SqlHost, withAttempt } from './session.ts';
+import type { AttemptDriver } from './driver.ts';
+
+/** A session object's request: the SDK's, with the number of the attempt, from 1. */
+export type SessionRequest = restate.Request & { readonly attempt: number };
 
 /**
  * The context of a session object's handler. A handler runs in attempts:
@@ -35,8 +44,8 @@ import { type Database, Attempt, type ObjectConfig, type SqlHost, withAttempt } 
 export interface SessionContext {
   /** The session's key. */
   readonly key: string;
-  /** The request: its id (the same on every attempt), headers, target, and the attempt's signal. */
-  readonly request: restate.Request;
+  /** The request: its id (the same on every attempt), headers, target, the attempt's number and signal. */
+  readonly request: SessionRequest;
   /**
    * The key's database. Each statement outside a transaction is its own
    * commit, and `db.transaction` groups several; a commit is durable when
@@ -60,12 +69,23 @@ export interface SessionContext {
    * down: it suspends on the calls it waits for, and a new attempt runs the
    * handler from the start when one answers (or at once, if it waits for
    * none). So a wait of days holds no process, and work cut off that way is
-   * done again. Inside it, the attempt sends a heartbeat every 20 seconds
-   * (`RESTATE_SESSIONS_HEARTBEAT`, in milliseconds), whatever it waits for:
-   * keep a long wait on Restate (a call, a signal) out of it. The database's
-   * own calls keep the attempt alive by themselves.
+   * done again. Inside it, the attempt sends a heartbeat every third of the
+   * handler's inactivity timeout (20 seconds by default;
+   * `RESTATE_SESSIONS_HEARTBEAT`, in milliseconds, overrides it), whatever it
+   * waits for: keep a long wait on Restate (a call, a signal) out of it. The
+   * database's own calls keep the attempt alive by themselves.
    */
   readonly working: Working;
+  /**
+   * Run `fn` inside a span `name`, shown in Restate's UI: the calls, sends and
+   * commits it makes are nested under it. It ends with `fn`, with its failure
+   * if it throws. On an attempt not served by Restate (a test's), just `fn`.
+   * A `db.transaction` opens no span of its own: its commit is inside the
+   * span it runs in, if any. To show a transaction as a span, wrap it:
+   *
+   *   await ctx.span('save', () => ctx.db.transaction(async (tx) => { … }));
+   */
+  span<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /**
@@ -76,7 +96,7 @@ export interface SessionContext {
  */
 export interface ViewContext {
   readonly key: string;
-  readonly request: restate.Request;
+  readonly request: SessionRequest;
   readonly db: DatabaseReader;
   readonly rpc: Rpc;
   readonly cancel: Cancel;
@@ -86,7 +106,9 @@ export interface ViewContext {
  * Cancel invocation `invocationId` (such as `inv_1f…`), as Restate's admin
  * API does: made at once, and not awaited. Cancelling an invocation that
  * already ended does nothing, so a new attempt that cancels it again is
- * harmless.
+ * harmless. An `invocationId` that is not an invocation id throws a
+ * `TerminalError` (400): nothing is sent, and the handler may catch it and go
+ * on.
  *
  *   ctx.cancel(turn.invocationId);
  */
@@ -122,14 +144,12 @@ export const HEAD_KEY = 'v22/head';
 export const sqlOptions = { state: { preload: [HEAD_KEY] } } satisfies restate.ObjectOptions;
 
 /**
- * The metadata every session object has: Restate's UI hides the database
- * from the journal view (its head, tail, manifests and packs in the object's
- * state, `v22/...`; and the `sync` runs after its writes).
+ * Marks a session object's definition for discovery: its handlers are on the
+ * explicit recovery protocol (`protocolFamily` in manifest v6, `endpoint.ts`).
+ * The database's actions are recorded as nothing, so Restate's UI shows none
+ * of its pages, and nothing has to hide them by name.
  */
-export const sqlMetadata = {
-  'dev.restate.tooling.journal.hidden.names': 'sync',
-  'dev.restate.tooling.journal.hidden.name.prefix': 'v22/',
-};
+export const PROTOCOL_FAMILY = 'EXPLICIT_RECOVERY';
 
 /** The SDK's runtime context, as far as the session needs it beyond its public type. */
 type Runtime = { invocationEndPromise: SqlHost['invocationEndPromise']; defaultSerde: SqlHost['defaultSerde'] };
@@ -137,9 +157,9 @@ type Runtime = { invocationEndPromise: SqlHost['invocationEndPromise']; defaultS
 /** What an attempt needs of the SDK's context: a test's fake has these. */
 export type AttemptContext = Pick<
   restate.ObjectContext,
-  'key' | 'request' | 'get' | 'set' | 'clear' | 'stateKeys' | 'run' | 'genericSend' | 'genericCall' | 'invocation'
+  'key' | 'get' | 'set' | 'clear' | 'stateKeys' | 'run' | 'genericSend' | 'genericCall' | 'invocation'
 > &
-  Runtime;
+  Runtime & { request(): SessionRequest };
 
 /** What an attempt's session needs of the SDK's context `ctx`. */
 export function host(
@@ -162,6 +182,7 @@ export function host(
     vm: (ctx as { vm?: SqlHost['vm'] }).vm,
     takeCancellation: (ctx as { takeCancellation?: SqlHost['takeCancellation'] }).takeCancellation,
     working: workingOf(ctx),
+    ...currentSpanOf(ctx),
     genericSend: (send) => ctx.genericSend(send),
   };
 }
@@ -182,6 +203,8 @@ interface HandlerEntry {
   outputSerde: Serde<unknown>;
   /** The handler option of the same name: which errors end the invocation rather than retrying. */
   asTerminalError?: (error: unknown) => Error | undefined;
+  /** Restate's inactivity timeout, in milliseconds, as the handler or else its object sets it. */
+  inactivityTimeoutMs?: number;
   object: ObjectState;
 }
 
@@ -199,12 +222,13 @@ export function handlerEntry(
       inputSerde: Serde<unknown>;
       outputSerde: Serde<unknown>;
       asTerminalError?: (error: unknown) => Error | undefined;
+      inactivityTimeoutMs?: number;
     }
   | undefined {
   const entry = OBJECT.of(definition)?.entries.get(name);
   if (entry === undefined) return undefined;
-  const { view, explicit, inputSerde, outputSerde, asTerminalError } = entry;
-  return { view, explicit, inputSerde, outputSerde, asTerminalError };
+  const { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs } = entry;
+  return { view, explicit, inputSerde, outputSerde, asTerminalError, inactivityTimeoutMs };
 }
 
 /** Whether `definition` is a session object: it has handlers this package runs. */
@@ -281,22 +305,39 @@ export function contextOf(
           cancel,
           // An attempt the SDK serves (a test's) has nothing to keep alive.
           working: workingOf(ctx) ?? ((fn) => (async () => fn())()),
+          span: spanOf(ctx),
         },
     scope,
   );
   return Object.freeze(context);
 }
 
+/** The `span` of a handler's context over the SDK's context `ctx`: just `fn` on an attempt not served by Restate (a test's). */
+const spanOf =
+  (ctx: object): SessionContext['span'] =>
+  (name, fn) => {
+    const driver = driverOf(ctx);
+    return driver === undefined ? fn() : driver.inSpan(name, fn);
+  };
+
 /** The `working` of an attempt on the VM's context `ctx` (`handler.ts`); none on the SDK's. */
 const workingOf = (ctx: object): Working | undefined => (ctx as { working?: Working }).working;
+
+/** The attempt's driver behind the VM's context `ctx` (`handler.ts`); none on a test's. */
+const driverOf = (ctx: object): AttemptDriver | undefined => (ctx as { driver?: AttemptDriver }).driver;
+
+/** The current span of the VM's attempt behind `ctx`, as the session's host takes it; none on a test's. */
+function currentSpanOf(ctx: object): Pick<SqlHost, 'currentSpan'> {
+  const driver = driverOf(ctx);
+  return driver === undefined ? {} : { currentSpan: () => driver.currentSpan };
+}
 
 /** {@link Cancel} over the SDK's context `ctx`. */
 const cancelOf =
   (ctx: Pick<restate.ObjectContext, 'invocation'>): Cancel =>
   (invocationId) => {
-    // Not an id (the SDK's parser checks no more): a retry would fail the same way.
-    if (!invocationId.startsWith('inv')) throw new restate.TerminalError(`not an invocation id: ${invocationId}`);
-    ctx.invocation(restate.InvocationIdParser.fromString(invocationId)).cancel();
+    // An id that is not one throws a TerminalError (400): the shared core checks it as Restate parses it.
+    ctx.invocation(invocationId as restate.InvocationId).cancel();
   };
 
 /** One attempt of `entry` over `ctx`: its own context and session, which ends with it. */
@@ -343,11 +384,22 @@ export function invoke(definition: { name: string }, name: string, ctx: AttemptC
   return attempt(entry, ctx, input);
 }
 
+/** An inactivity timeout of the SDK's options, in milliseconds. */
+const timeoutMs = (timeout: Duration | number | undefined) =>
+  timeout === undefined ? undefined : millisOrDurationToMillis(timeout);
+
 /** Whether `value` is a handler of the SDK's already. */
 const isSdkHandler = (value: object) => Object.getOwnPropertySymbols(value).some((s) => s.description === 'Handler');
 
 /** The SDK's handler of entry `name` of `object`. */
-function handlerOf(objectName: string, name: string, entry: unknown, view: boolean, object: ObjectState) {
+function handlerOf(
+  objectName: string,
+  name: string,
+  entry: unknown,
+  view: boolean,
+  object: ObjectState,
+  objectTimeout: Duration | number | undefined,
+) {
   const [fn, options] =
     typeof entry === 'function'
       ? [entry, {}]
@@ -365,7 +417,7 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
         'Put journaled work in a restate.object, service or workflow, and call it with ctx.rpc',
     );
   }
-  const opts = options as HandlerOptions;
+  const opts = { ...options } as HandlerOptions;
   const explicit = (options as HandlerOptions).explicitCancellation === true;
   const serdes = options as {
     input?: Serde<unknown>;
@@ -379,6 +431,7 @@ function handlerOf(objectName: string, name: string, entry: unknown, view: boole
     inputSerde: serdes.input ?? (restate.serde.json as Serde<unknown>),
     outputSerde: serdes.output ?? (restate.serde.json as Serde<unknown>),
     asTerminalError: serdes.asTerminalError,
+    inactivityTimeoutMs: timeoutMs(opts.inactivityTimeout ?? objectTimeout),
     object,
   };
   const sdk = wrap(objectName, name) as never;
@@ -434,7 +487,7 @@ export function sessionObject<
     [true, views],
   ] as const) {
     for (const [key, value] of Object.entries(map)) {
-      const { handler, entry } = handlerOf(name, key, value, view, object);
+      const { handler, entry } = handlerOf(name, key, value, view, object, options?.inactivityTimeout);
       sdkHandlers[key] = handler;
       entries.set(key, entry);
     }
@@ -443,7 +496,7 @@ export function sessionObject<
     name,
     description,
     handlers: sdkHandlers,
-    metadata: { ...sqlMetadata, ...metadata },
+    ...(metadata !== undefined ? { metadata } : {}),
     options: { ...sqlOptions, ...options },
   });
   object.definition = made;
@@ -489,7 +542,8 @@ export async function start(ctx: SessionContext, target: Target & CallOptions): 
 /**
  * The result of invocation `invocationId` (such as {@link start}'s), once it
  * ends: its output, or its terminal error. Waiting for it cancels nothing
- * when the attempt ends: the invocation is its own.
+ * when the attempt ends: the invocation is its own. An `invocationId` that is
+ * not an invocation id rejects with a `TerminalError` (400): nothing is sent.
  */
 export function attach<O = unknown>(
   ctx: SessionContext,
@@ -497,7 +551,8 @@ export function attach<O = unknown>(
   outputSerde: Serde<O> = restate.serde.json as Serde<O>,
 ): Promise<O> {
   const { sdk } = scopeOfHandler(ctx, 'attach');
-  return sdk.invocation(restate.InvocationIdParser.fromString(invocationId)).attach(outputSerde);
+  // An id that is not one rejects with a TerminalError (400), as the shared core checks it.
+  return sdk.invocation(invocationId as restate.InvocationId).attach(outputSerde);
 }
 
 /** The SDK's context behind `ctx`, a handler's with `explicitCancellation: true`. */
@@ -539,3 +594,72 @@ export const cancelled = async (ctx: SessionContext): Promise<void> => {
 export const cancelCalls = async (ctx: SessionContext): Promise<void> => {
   await explicitOf(ctx, 'cancelCalls').cancelPreviousCalls();
 };
+
+// --- What the explicit recovery protocol adds, for libraries (provisional:
+// the user-facing shape is still to design). Each works from a handler's or a
+// view's context of an attempt on the VM, and throws a TerminalError from any
+// other.
+
+/** The VM's driver of the attempt whose context `ctx` is. */
+function driverOfContext(ctx: SessionContext | ViewContext, of: string): AttemptDriver {
+  const driver = driverOf(scopeOfHandler(ctx as SessionContext, of).sdk);
+  if (driver === undefined) throw new restate.TerminalError(`${of} takes the context of an attempt served by Restate`);
+  return driver;
+}
+
+/**
+ * The invocation's own state: every attempt of the invocation finds it, no
+ * other invocation does, and it ends with the invocation. Bytes only. For
+ * progress a handler must find again on its next attempt (what it already
+ * did), apart from the object's database.
+ */
+export interface InvocationState {
+  get(key: string): Promise<Uint8Array | null>;
+  set(key: string, value: Uint8Array): void;
+  clear(key: string): void;
+  clearAll(): void;
+  keys(): Promise<string[]>;
+}
+
+/** The invocation state of the invocation whose context `ctx` is: see {@link InvocationState}. */
+export function invocationState(ctx: SessionContext | ViewContext): InvocationState {
+  const driver = driverOfContext(ctx, 'invocationState');
+  return {
+    get: (key) => driver.stateGet('invocation', key),
+    set: (key, value) => driver.stateSet('invocation', key, value),
+    clear: (key) => driver.stateClear('invocation', key),
+    clearAll: () => driver.stateClearAll('invocation'),
+    keys: () => driver.stateKeys('invocation'),
+  };
+}
+
+/**
+ * The `index`-th signal named `name` (from 0) the invocation of `ctx`
+ * received: its payload, `null` if it carries nothing, or a TerminalError if
+ * it carries a failure. It waits for it: an attempt shut down meanwhile
+ * suspends, and the signal's arrival wakes the invocation. The caller keeps
+ * the index. A signal is sent through Restate's admin API
+ * (`POST /invocations/<id>/signals/<name>`) or {@link sendSignal}.
+ */
+export function readSignal(ctx: SessionContext | ViewContext, name: string, index = 0): Promise<Uint8Array | null> {
+  return driverOfContext(ctx, 'readSignal').signalRead(name, index);
+}
+
+/**
+ * Send the signal `name` to invocation `invocationId`, with `value`, a
+ * failure, or nothing. An `invocationId` that is not an invocation id throws a
+ * `TerminalError` (400): nothing is sent, and the handler may catch it.
+ */
+export function sendSignal(
+  ctx: SessionContext | ViewContext,
+  invocationId: string,
+  name: string,
+  value?: Uint8Array | restate.TerminalError,
+): void {
+  driverOfContext(ctx, 'sendSignal').signalSend(invocationId, name, value);
+}
+
+/** Resolves once every action the attempt of `ctx` made before it is applied by Restate. */
+export function flush(ctx: SessionContext | ViewContext): Promise<void> {
+  return driverOfContext(ctx, 'flush').flushActions();
+}

@@ -182,8 +182,8 @@ true for every request and refused all of them, signed or not. The first
 version of the check only asserted that an _unsigned_ request gets a 401, and
 an unsigned request is refused before any signature is read, so it passed
 against a deployment that would have answered 401 to everything — `connect`
-included. `packages/e2e/identity.ts` now signs with a key made for the run and
-asserts the half that can only pass for the right reason: a signed invocation
+included. A check of the verifier has to sign with a key made for the run and
+assert the half that can only pass for the right reason: a signed invocation
 runs and answers. A refusal-only test of a verifier proves nothing.
 
 ### 6. A heartbeat inside `ctx.working`, and only there
@@ -194,7 +194,8 @@ has no runs, and shuts an attempt down whenever its inactivity timeout passes
 with nothing heard, so a model request longer than the timeout would restart
 the attempt forever.
 
-The rule here: heartbeat every 20 seconds while a `ctx.working(fn)` scope is
+The rule here: heartbeat every third of the handler's inactivity timeout (20
+seconds, for the default minute) while a `ctx.working(fn)` scope is
 open, **whatever the attempt waits for**, and never outside one. The handler
 says which of its work must not be cut off (a model's request); everything
 else is shut down at the inactivity timeout, which is the right outcome for a
@@ -349,9 +350,11 @@ several e2e scripts do not start at all (`@opencode/util` uses `await using`).
 The first end-to-end run failed here. 20 seconds is well inside Restate's
 default inactivity timeout of a minute, but the test shortens the timeout to 3
 seconds to stay quick, and the first heartbeat would have come long after the
-attempt was shut down. `RESTATE_SESSIONS_HEARTBEAT` (milliseconds) sets it; a
-deployment that shortens
-`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` must shorten this with it.
+attempt was shut down. The interval is now a third of the inactivity timeout
+the handler or its object sets (a minute when neither does), and
+`RESTATE_SESSIONS_HEARTBEAT` (milliseconds) overrides it. A timeout the SDK
+does not see (`RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`, the admin API,
+the endpoint's default service options) needs the override.
 
 ### 9. A write of an attempt that ended is dropped, not thrown
 

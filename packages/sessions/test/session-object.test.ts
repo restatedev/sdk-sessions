@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import * as restate from '@restatedev/sessions';
 import { type AttemptContext, cancelCalls, contextOf, invoke, reset, Schema } from '@restatedev/sessions/internal';
-import { expectTypeOf, test, vi } from 'vitest';
+import { expectTypeOf, test } from 'vitest';
 import { fakeContext, type Made, memoryDatabase } from './support.ts';
 
 const balanceOf = async (db: restate.DatabaseReader) =>
@@ -61,10 +61,8 @@ test('a handler commits, and its transaction sends once it committed', async () 
       method: 'deposit',
       key: 'bob',
       parameter: { id: 't1', amount: 4 },
-      idempotencyKey: sends[0]?.idempotencyKey,
     },
   ]);
-  assert.match(sends[0]!.idempotencyKey!, /^transaction\/[\w-]+\/0$/);
 
   // A new attempt of the same transfer finds it committed: it moves nothing.
   assert.equal(await invoke(account, 'transfer', ctx('t1'), { to: 'bob', amount: 4 }), 6);
@@ -88,7 +86,7 @@ test('a send takes its options with the target, and a no-input handler none', as
   ]);
 });
 
-test('a context has the key, the request, the database, calls, cancel and working; a view no sends or working, and reads only', async () => {
+test('a context has the key, the request, the database, calls, cancel, working and span; a view no sends, working or span, and reads only', async () => {
   const map = new Map<string, Uint8Array>();
   assert.deepEqual(await invoke(account, 'contexts', fakeContext({ map, service: 'account' })), [
     'cancel',
@@ -103,21 +101,17 @@ test('a context has the key, the request, the database, calls, cancel and workin
     views: { db: async (ctx) => Object.keys(ctx.db).toSorted() },
   });
   assert.deepEqual(await invoke(seen, 'keys', fakeContext({ map, service: 'seen' })), {
-    ctx: ['cancel', 'db', 'key', 'request', 'rpc', 'send', 'working'],
+    ctx: ['cancel', 'db', 'key', 'request', 'rpc', 'send', 'span', 'working'],
     db: ['execute', 'get', 'query', 'transaction', 'values'],
   });
   assert.deepEqual(await invoke(seen, 'db', fakeContext({ map, service: 'seen' })), ['get', 'query', 'values']);
 });
 
-test('a view cancels an invocation by its id; one that is no id fails for good', async () => {
+test('a view cancels an invocation by its id', async () => {
+  // One that is no id is the shared core's to refuse, with a TerminalError: see protocol.test.ts.
   const cancels: string[] = [];
-  const id = restate.InvocationIdParser.fromString('inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl').toString();
+  const id = 'inv_1aGuEfH1fC0F1tDaHYyy2FfUD7DhkVvjSl';
   await invoke(account, 'stop', fakeContext({ map: new Map(), service: 'account', cancels }), id);
-  assert.deepEqual(cancels, [id]);
-  await assert.rejects(
-    invoke(account, 'stop', fakeContext({ map: new Map(), service: 'account', cancels }), 'order-7'),
-    (error) => error instanceof restate.TerminalError && /not an invocation id: order-7/.test(error.message),
-  );
   assert.deepEqual(cancels, [id]);
 });
 
@@ -243,50 +237,9 @@ test('types: contexts are inferred, clients typed by the definition', () => {
   });
 });
 
-// A crash between a commit and its sends: the attempt's sends fail as Restate fences them.
-const timer = restate.sessionObject({
-  name: 'timer',
-  schema: ['CREATE TABLE armed (at INTEGER)'],
-  handlers: {
-    arm: async (ctx) =>
-      ctx.db.transaction(async (tx) => {
-        await tx.execute('INSERT INTO armed VALUES (1)');
-        tx.send(timer, ctx.key, { delay: 60_000 }).ring();
-      }),
-    /** Uses no database. */
-    nothing: async () => 'done',
-    ring: async () => 'ring',
-  },
-});
-
-test('sends a crash left unmade go out as the next attempt starts, though it uses no database', async () => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  try {
-    vi.setSystemTime(1_000_000);
-    const map = new Map<string, Uint8Array>();
-    const crashing = fakeContext({ map, service: 'timer', key: 't' });
-    crashing.genericSend = () => {
-      throw new Error('the attempt was fenced');
-    };
-    await assert.rejects(invoke(timer, 'arm', crashing), /fenced/);
-
-    // 20 s later, an attempt of a handler that never uses ctx.db makes the send, with the rest of its delay.
-    vi.setSystemTime(1_020_000);
-    const sends: Made[] = [];
-    assert.equal(await invoke(timer, 'nothing', fakeContext({ map, service: 'timer', key: 't', sends })), 'done');
-    assert.equal(sends.length, 1);
-    assert.equal(sends[0]!.method, 'ring');
-    assert.equal(sends[0]!.delay, 40_000);
-    assert.match(sends[0]!.idempotencyKey!, /^transaction\/[\w-]+\/0$/);
-
-    // Made, and stored: the attempt after makes it no more.
-    const later: Made[] = [];
-    await invoke(timer, 'nothing', fakeContext({ map, service: 'timer', key: 't', sends: later }));
-    assert.deepEqual(later, []);
-  } finally {
-    vi.useRealTimers();
-  }
-});
+// A crash between a commit and its sends cannot happen on Restate: the sends
+// are in the commit's atomic group (`protocol.test.ts`). The outbox that made
+// them again after a crash is gone with the prototype protocol.
 
 const LIBRARY = new Schema('library', ['CREATE TABLE restate_library (v TEXT)']);
 
@@ -426,7 +379,7 @@ test("calls: a typed one takes its handler's serdes; a literal one JSON, or thos
   const made: restate.GenericCall<unknown, unknown>[] = [];
   const sdk = {
     key: 'k',
-    request: () => ({ id: 'inv', target: { service: 'caller', key: 'k', handler: 'call' } }),
+    request: () => ({ id: 'inv', target: { service: 'caller', key: 'k', handler: 'call' }, attempt: 1 }),
     genericCall: async (call: restate.GenericCall<unknown, unknown>) => {
       made.push(call);
       return null;

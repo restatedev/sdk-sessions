@@ -5,6 +5,19 @@ The tests against a real Restate server: the release that
 or the binary `RESTATE_SERVER` names. Each package's own tests, which need no
 server, are in its `test/` directory (`pnpm test` at the root runs them all).
 
+- [`test/`](test): session objects on the explicit recovery protocol against
+  the runtime as a container image, through testcontainers
+  (`pnpm --filter e2e test:e2e`, about 40 s): attempts and their record
+  (restart, suspension, a SIGTERM, a call answered to the next attempt,
+  signals, invocation state, spans, malformed ids, a refused send), a saga's
+  compensation, transactions under a cancellation, and the endpoint
+  (discovery, a path prefix, 415, request signatures). The image is
+  `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
+  (pulled if missing), which the runtime's "Build Docker image" workflow
+  builds from its `session-objects-protocol` branch; for a local build, run
+  `just docker-local-fedora` in the runtime's repository and point
+  `RESTATE_IMAGE` at it. Without Docker (or Podman's socket) or the image,
+  the tests are skipped.
 - [`crash.ts`](crash.ts): the agents of
   [`@restatedev/agents`'s tests](../agents/test) and the sessions of
   [`@restatedev/sessions`'s](../sessions/test) (the ledger, the shop, and the bank
@@ -29,12 +42,6 @@ server, are in its `test/` directory (`pnpm test` at the root runs them all).
   forward keep the database working (`pnpm --filter e2e versions`).
 - [`concurrency.ts`](concurrency.ts): the context without journal replay
   (`pnpm --filter e2e concurrency`).
-- [`identity.ts`](identity.ts): a deployment that verifies request
-  signatures, which every `connect` is. A signed invocation of a session
-  object runs and answers, under a deployment prefix too; an unsigned one,
-  one signed for another handler and one with an expired token are each
-  refused with a 401 before the handler runs
-  (`pnpm --filter e2e identity`).
 - [`suspensions.ts`](suspensions.ts): what every suite here asks Restate at
   its end: whether it suspended an invocation on its cancel signal alone,
   which only a cancellation resumes. To force suspensions in a suite, give

@@ -42,7 +42,18 @@ jobs:
       - run: pnpm --filter @restatedev/agents test
         env:
           PI_COMMITS: effects
-      # Against the Restate server @restatedev/restate-server installs: the
+      # The runtime with the explicit recovery protocol, which no release has
+      # yet: the image of its `session-objects-protocol` branch. The scripts
+      # below run its binary (RESTATE_SERVER), the vitest e2e tests the image.
+      - name: Restate server from ghcr.io/restatedev/restate:session-objects-protocol
+        run: |
+          docker pull ghcr.io/restatedev/restate:session-objects-protocol
+          id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+          docker cp "$id:/usr/local/bin/restate-server" "$RUNNER_TEMP/restate-server"
+          docker rm "$id"
+          echo "RESTATE_SERVER=$RUNNER_TEMP/restate-server" >> "$GITHUB_ENV"
+      - run: pnpm --filter e2e test:e2e
+      # Against that Restate server: the
       # explicit recovery VM, Restate's agent tools, steering, and the agents
       # and sessions through crashes (`test/faults.ts` aborts at the VM's
       # boundary).

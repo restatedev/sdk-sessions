@@ -119,7 +119,7 @@ export function sqlAttempt({
   const ctx = {
     shared,
     key,
-    request: () => ({ id, target, attemptCompletedSignal: attemptCompleted.signal }),
+    request: () => ({ id, target, attempt: 1, attemptCompletedSignal: attemptCompleted.signal }),
     invocationEndPromise: end,
     defaultSerde: restate.serde.json,
     get: async (k: string) => {
@@ -259,6 +259,7 @@ export function fakeContext({
     request: () => ({
       id,
       target: { service, key, handler: 'h' },
+      attempt: 1,
       attemptCompletedSignal: new AbortController().signal,
     }),
     invocationEndPromise: end,

@@ -31,6 +31,7 @@ export {
   type Entry,
   type HandlerOptions,
   type SessionContext,
+  type SessionRequest,
   type ViewContext,
 } from './object.ts';
 export type { CallOptions, Client, Rpc, Send, SendClient, SendOptions, Target } from './calls.ts';

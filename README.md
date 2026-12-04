@@ -201,7 +201,13 @@ tests in `test/`.
 
 ## Requirements
 
-- Restate server 1.8 or later.
+- A Restate server with the explicit recovery protocol (version 1) and its
+  experimental flag on (`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`):
+  session objects run on it, over HTTP/2, and are declared in discovery
+  manifest v6. No released server has it yet: use the image
+  `ghcr.io/restatedev/restate:session-objects-protocol`, built from the
+  runtime's `session-objects-protocol` branch. The released 1.8 serves only
+  the journaled services and objects beside them.
 - The published TypeScript SDK, version 1.18.2. `@restatedev/sessions` pins it,
   because it relies on some of the SDK's internals
   ([why](packages/sessions/README.md#concurrent-awaits)).
@@ -210,7 +216,8 @@ To run Restate in Docker:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  ghcr.io/restatedev/restate:1.8.0
+  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
+  ghcr.io/restatedev/restate:session-objects-protocol
 ```
 
 ## Build and test
@@ -232,7 +239,9 @@ add a filter such as `langgraph`: `pnpm --filter @restatedev/agents test langgra
 
 The `e2e` scripts start a Restate server themselves: the 1.8.0 release from
 `@restatedev/restate-server`, or the binary in `RESTATE_SERVER` if you set
-it. CI runs the first four on every push, after `pnpm test`:
+it. CI sets it to the `restate-server` of
+`ghcr.io/restatedev/restate:session-objects-protocol`, and runs the first four
+on every push, after `pnpm test`:
 
 ```sh
 pnpm --filter e2e concurrency   # ~10 s: concurrent awaits without journal replay
