@@ -25,8 +25,8 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   (restart, suspension, a SIGTERM, a call answered to the next attempt,
   signals, invocation state, spans and the commits under them, malformed ids,
   a refused send, what the package logs), a saga's compensation,
-  transactions under a cancellation, the spans of a pi turn and of a
-  LangGraph turn, a pi tool that waits for a person's decision, the README's orders example run as a
+  transactions under a cancellation, the spans of a pi turn, of a
+  LangGraph turn and of an OpenCode turn, a pi tool that waits for a person's decision, the README's orders example run as a
   process of its own (a failed attempt, then one killed with its process), and the endpoint (discovery, a
   path prefix, 415, request signatures). The image is
   `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
@@ -61,7 +61,7 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   and outside it the attempt is shut down
   (`pnpm --filter e2e explicit-recovery`).
 - [`turns.ts`](turns.ts): the turn semantics of
-  [`docs/semantics.md`](../../docs/semantics.md) for pi and LangGraph side by side, each check naming
+  [`docs/semantics.md`](../../docs/semantics.md) for pi, LangGraph and OpenCode side by side, each check naming
   the rule ids it shows: model requests, a tool's work and a tool's calls kept
   alive past the inactivity timeout, a call in `ctx.suspendable` suspending
   and woken by its result, cancellations during a request,
@@ -70,8 +70,8 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   beside a turn, a turn left by a killed invocation, and a model that fails
   (`pnpm --filter e2e turns`, about two minutes). The services are the
   integrations' slow test services (`packages/agents/test/slow.ts`,
-  `slow-langgraph.ts`), with scripted models, each in a process of its own,
-  on ports 9185 and 9186. The
+  `slow-langgraph.ts`, `slow-opencode.ts`), with scripted models, each in a
+  process of its own, on ports 9185, 9186 and 9187. The
   server's inactivity timeout is 3 seconds and the services' heartbeat 750 ms
   (`RESTATE_SESSIONS_HEARTBEAT`), in place of a minute and 20 seconds, so that
   "longer than the inactivity timeout" is 6 seconds; the file's header says
@@ -106,9 +106,10 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
 - [`packaging.ts`](packaging.ts): the packages as a user installs them,
   without a Restate server: packed, linted (publint, Are the Types Wrong?),
   and installed with npm into a project with pi, whose integration loads and
-  type-checks in a session object, while the LangGraph entry names the
-  package it lacks; then LangGraph's packages, after which `withLangGraph`
-  loads and type-checks too; then the tutorial, copied out of the tree
+  type-checks in a session object, while the LangGraph and OpenCode entries
+  name the package they lack; then LangGraph's packages, after which
+  `withLangGraph` loads and type-checks too, and OpenCode's, after which
+  `withOpenCode` does; then the tutorial, copied out of the tree
   and installed with npm from the same tarballs: its lessons type-check, and
   lesson 1 answers discovery (`pnpm --filter e2e packaging`).
 

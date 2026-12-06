@@ -4,7 +4,8 @@ This page shows how to write a tool for an agent on a session object: one
 that calls another service exactly once across retries, one that works for a
 long time, one that waits and lets the invocation suspend, one that waits for
 a person's decision, and one that stops when the turn is cancelled. The same
-tool is shown in pi and LangGraph, and a table says where they differ.
+tool is shown in pi and LangGraph (and in OpenCode where it can be), and a
+table says where they differ.
 
 ## Calling another service
 
@@ -15,7 +16,10 @@ that is `ctx.request.id`, the same on every attempt. In LangGraph it is the
 session's key, `ctx.key`: LangGraph resumes a run another invocation left (an
 `ask` under the same request id, in a new invocation), so the invocation id
 can differ between the runs of one call while its call id does not; pi aborts
-such a run instead of resuming it (T-16), so its key keeps the invocation id. A call made again with the same key reaches the
+such a run instead of resuming it (T-16), so its key keeps the invocation id.
+In OpenCode a call a crash cut off is made again by the model under a new
+call id, so the call id is no part of the key: what the call made again keeps
+is the invocation and the input (U-9). A call made again with the same key reaches the
 same invocation and gets its result
 ([calls and sends](../sessions/calls-and-sends.md#on-a-retry)), but for a
 workflow's `run` ([below](#waiting-for-a-person)).
@@ -90,6 +94,36 @@ const transfer = (ctx: restate.SessionContext) =>
   );
 ```
 
+OpenCode: a tool comes from a plugin; the key is `ctx.request.id` and the
+input, which a call made again after a crash keeps
+([OpenCode](opencode.md#tools) says what the key gives up).
+
+<!-- from: packages/examples/docs/opencode-teller.ts#plugin -->
+
+```ts
+const tools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'teller.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      // None of OpenCode's built-in tools.
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        // What OpenCode's resume of a cut-off call keeps: not the call's id, but the invocation and the input.
+        execute: async (move) => {
+          const idempotencyKey = `${ctx.request.id}:${JSON.stringify(move)}`;
+          return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
+        },
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+```
+
 ## Long work
 
 A tool that works for minutes needs nothing written: every tool runs inside a
@@ -135,9 +169,36 @@ const langGraphReadPage = tool(
 );
 ```
 
+<!-- from: packages/examples/docs/tools-work.ts#opencode -->
+
+```ts
+const openCodeReadPage: Plugin.Plugin = {
+  id: 'reader.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      editor.add({
+        name: 'read_page',
+        description: 'Read a web page.',
+        input: z.object({ url: z.string() }),
+        options: { codemode: false },
+        execute: async ({ url }, { signal }) => {
+          const target = URL.parse(url);
+          if (target?.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+            return { content: `Only https pages of ${[...HOSTS].join(', ')}.` };
+          }
+          const page = await fetch(target, { signal, redirect: 'error' });
+          return { content: (await page.text()).slice(0, LIMIT) };
+        },
+      });
+    });
+    return () => transform.dispose();
+  },
+};
+```
+
 In LangGraph the scope is opened by the run's callbacks, so it covers a tool
 run by `ToolNode`, `createReactAgent` or a node's `invoke`, not a tool's
-function called directly.
+function called directly. In OpenCode the whole turn is one scope.
 
 ## Waiting on another service
 
@@ -154,7 +215,10 @@ waiting), the invocation suspends on the call, holding no process
 - what the tool did before its `ctx.suspendable` is done again.
 
 In LangGraph this works for a tool made with LangChain's `tool`; in a tool
-whose own `_call` runs the function, `ctx.suspendable` pauses nothing.
+whose own `_call` runs the function, `ctx.suspendable` pauses nothing. In
+OpenCode it pauses nothing at all (U-6): the turn's one scope stays open, and
+the call holds the process, since OpenCode's resume would fail a suspended
+call as interrupted.
 
 A cancellation of a suspended invocation ends the turn, but the call it was
 suspended on is not cancelled and runs to its end ([limits](limits.md)).
@@ -224,6 +288,7 @@ cancels the pending ones
 | --------- | ------------------------------------------------- | ---------------------------------------------------------- |
 | pi        | `context.abortSignal`, the third argument         | Runs to its end, kept alive; then the turn ends cancelled. |
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.    |
+| OpenCode  | `signal` of `execute`'s second argument           | The turn ends at once (its interrupt); the tool runs on.   |
 
 ## A tool that throws
 
@@ -239,27 +304,32 @@ mistake, and the run goes on, as LangGraph does on any host (its
 `handleToolErrors` option, on by default). The tool's span ends with the
 error.
 
-## Where the two differ
+OpenCode answers a tool that throws with an error result the model sees, and
+the turn goes on, as OpenCode does on any host. The tool's span ends with the
+error.
 
-|                           | pi                                                                       | LangGraph                                         |
-| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------- |
-| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument              |
-| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | built in `app: (ctx, checkpointer) => ...`        |
-| Kept alive                | each tool call                                                           | each tool run through LangChain's runnables       |
-| `ctx.suspendable`         | suspends                                                                 | suspends, in a tool made with `tool`              |
-| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored |
-| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees         |
-| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it       |
+## Where they differ
+
+|                           | pi                                                                       | LangGraph                                         | OpenCode                                                        |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------- | --------------------------------------------------------------- |
+| The key                   | `ctx.request.id` and `callId`                                            | `ctx.key` and `toolCall.id`                       | `ctx.request.id` and the input                                  |
+| The tool's `ctx`          | `tools: (ctx) => [...]`                                                  | built in `app: (ctx, checkpointer) => ...`        | `plugins: (ctx) => [...]`                                       |
+| Kept alive                | each tool call                                                           | each tool run through LangChain's runnables       | the whole turn                                                  |
+| `ctx.suspendable`         | suspends                                                                 | suspends, in a tool made with `tool`              | pauses nothing                                                  |
+| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored | failed as interrupted; the model makes it again, under a new id |
+| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees         | an error result the model sees                                  |
+| Its span                  | `tool <name>`, what the tool does nested under it                        | `tool <name>`, what the tool does beside it       | `tool <name>`, what the tool does beside it                     |
 
 ## Exactly
 
-- [U-1 to U-5, U-7](../semantics.md#5-suspension-in-a-turn): what keeps a turn
-  alive and when it suspends.
+- [U-1 to U-7](../semantics.md#5-suspension-in-a-turn): what keeps a turn
+  alive and when it suspends; [U-9](../semantics.md#5-suspension-in-a-turn):
+  an OpenCode tool's key.
 - [C-4, C-5, C-6, C-7](../semantics.md#4-cancellation-of-a-turn): a tool
   cancelled.
-- [T-14, T-17](../semantics.md#pi), [T-23](../semantics.md#langgraph): a tool
-  call cut off by a crash.
-- [T-39, T-40](../semantics.md#3-turn): a tool call's span.
+- [T-14, T-17](../semantics.md#pi), [T-23](../semantics.md#langgraph),
+  [T-32](../semantics.md#opencode): a tool call cut off by a crash.
+- [T-39, T-40, T-41](../semantics.md#3-turn): a tool call's span.
 - [A-47](../semantics.md#pi-earendil-workspi-durable-read-at-180-peerdependencies-allows-180): a tool that throws.
 - [A-32](../semantics.md#authors-and-model-providers): the idempotency key is
   the author's.

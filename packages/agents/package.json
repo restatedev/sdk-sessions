@@ -1,7 +1,7 @@
 {
   "name": "@restatedev/agents",
   "version": "0.13.0",
-  "description": "Framework integrations for Restate session objects: pi and LangGraph, each with its storage in the object's SQL database",
+  "description": "Framework integrations for Restate session objects: pi, LangGraph and OpenCode, each with its storage in the object's SQL database",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -16,7 +16,8 @@
   "sideEffects": false,
   "exports": {
     "./pi": "./src/pi/index.ts",
-    "./langgraph": "./src/langgraph/index.ts"
+    "./langgraph": "./src/langgraph/index.ts",
+    "./opencode": "./src/opencode/index.ts"
   },
   "publishConfig": {
     "exports": {
@@ -27,6 +28,10 @@
       "./langgraph": {
         "types": "./dist/langgraph/index.d.ts",
         "default": "./dist/langgraph/index.js"
+      },
+      "./opencode": {
+        "types": "./dist/opencode/index.d.ts",
+        "default": "./dist/opencode/index.js"
       }
     }
   },
@@ -36,6 +41,7 @@
     "prepack": "pnpm build:ts"
   },
   "devDependencies": {
+    "@ai-sdk/provider": "3.0.8",
     "@earendil-works/chord": "1.8.0",
     "@earendil-works/pi-ai": "1.8.0",
     "@earendil-works/pi-durable": "1.8.0",
@@ -44,7 +50,12 @@
     "@langchain/langgraph": "1.7.3",
     "@langchain/langgraph-checkpoint": "1.2.2",
     "@langchain/langgraph-checkpoint-validation": "1.2.0",
+    "@opencode/core": "2.4.5",
+    "@opencode/plugin": "2.4.5",
+    "@opencode/sdk": "2.4.5",
+    "@opencode/server": "2.4.5",
     "@restatedev/sessions": "workspace:*",
+    "effect": "4.1.0",
     "zod": "4.6.7"
   },
   "peerDependencies": {
@@ -54,7 +65,12 @@
     "@langchain/core": "^1.4.0",
     "@langchain/langgraph": "^1.7.3",
     "@langchain/langgraph-checkpoint": "^1.2.2",
-    "@restatedev/sessions": "workspace:^"
+    "@opencode/core": "2.4.5",
+    "@opencode/plugin": "2.4.5",
+    "@opencode/sdk": "2.4.5",
+    "@opencode/server": "2.4.5",
+    "@restatedev/sessions": "workspace:^",
+    "effect": "4.1.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/chord": {
@@ -73,6 +89,21 @@
       "optional": true
     },
     "@langchain/langgraph-checkpoint": {
+      "optional": true
+    },
+    "@opencode/core": {
+      "optional": true
+    },
+    "@opencode/plugin": {
+      "optional": true
+    },
+    "@opencode/sdk": {
+      "optional": true
+    },
+    "@opencode/server": {
+      "optional": true
+    },
+    "effect": {
       "optional": true
     }
   },

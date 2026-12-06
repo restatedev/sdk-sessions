@@ -9,7 +9,8 @@ alternative under consideration for the limits that have one.
 ## Across the frameworks
 
 **A cancellation of an invocation suspended in a turn does not cancel the
-call it was suspended on** (S-24, C-7), in pi and LangGraph alike. The turn ends cancelled; the tool's call runs to
+call it was suspended on** (S-24, C-7), in pi and LangGraph alike (an
+OpenCode turn does not suspend, U-6). The turn ends cancelled; the tool's call runs to
 its end. Today: if the callee must stop with the turn, do not await its call
 in `ctx.suspendable`. A call awaited while the attempt is kept alive is
 cancelled with the turn (C-6), at the cost of holding the process while it
@@ -19,27 +20,33 @@ waits.
 when the retry is due** (A-13, C-8). Today: keep Restate's retry delays
 short.
 
-**A failed model request ends the turn in pi, and in LangGraph only when
-the provider refused it** (T-15, T-24). pi retries inside the attempt under
-`settings.retry`, then ends the turn on any model error; LangGraph ends it
-at once on a refusal a retry would meet again (a 4xx status but 408, 409,
-425 and 429, or a context window too small), naming the status only,
-and leaves every other failure (a 5xx, a 429, a network error) to Restate's
-retries. Today, in LangGraph: to end the turn on another provider error you
-choose, catch it around `ask` and throw a `TerminalError` (`withLangGraph`
-passes it through unchanged). Otherwise Restate retries as its retry policy
-says; this package sets no limit.
+**A failed model request is handled three ways** (T-15, T-24, T-33). pi
+retries it inside the attempt under `settings.retry`, then ends the turn with
+a `TerminalError` (`unanswered: model_error`). LangGraph ends the turn at
+once on a refusal a retry would meet again (a 4xx status but 408, 409, 425
+and 429, or a context window too small), naming the status only, and leaves
+every other failure (a 5xx, a 429, a network error) to Restate's retries, as
+its retry policy says; this package sets no limit. OpenCode retries the step
+itself, inside the attempt, up to 10 times (about 84 s, the attempt kept
+alive meanwhile), then ends the turn with a `TerminalError`
+(`unanswered: failed`); an error it does not retry (a provider's 400, a wrong
+key) ends it at once. Today, in LangGraph: to end the turn on another
+provider error you choose, catch it around `ask` and throw a `TerminalError`
+(`withLangGraph` passes it through unchanged). In OpenCode, a plugin's
+`retry` hook can shorten its retries or stop them, not go past 10.
 
 **`messages()` can write** (T-6). On a key whose framework tables are
-missing, reading the history creates them: pi's tables, and LangGraph's
-schema in a handler (a LangGraph view writes nothing). In an invocation
+missing, reading the history creates them: pi's tables, LangGraph's schema
+in a handler (a LangGraph view writes nothing), and OpenCode's database
+`opencode`, which its boot migrates. In an invocation
 whose earlier closure opened pi for writing and wrote nothing, pi's
 `messages()` records the writer row (T-16). Today: nothing to do; expect
 such a history read to make a commit.
 
 **Using the closure's objects after it ended is a plain `Error`** (T-4),
 which Restate retries. Today: await everything that uses `ask`,
-`messages()`, `harness()`, `app` or `config` before the closure returns.
+`messages()`, `harness()`, `host()`, `app` or `config` before the closure
+returns.
 
 ## pi
 
@@ -178,6 +185,65 @@ restate_langgraph_checkpoints"). Today: a key that has had a turn, or a
 callbacks open the spans, and nothing runs inside them, so in Restate's UI a
 tool's calls and commits are shown beside the tool's span. Today: to have a
 tool's work under a span of its own, wrap it in `ctx.span` in the tool.
+
+## OpenCode
+
+**A tool's key is the invocation and the call's input** (U-9). OpenCode
+makes a call a crash cut off again under a new call id, so the examples key a
+tool's call by `ctx.request.id` and its input, which the call made again
+keeps. Two calls of one tool with the same input in one invocation are then
+one callee invocation, the second getting the first's answer; a call the
+model makes again with another input is a new one. Today: when two equal
+calls in one invocation must both happen, add what tells them apart to the
+input; when an effect must happen once whatever the model does, give it an
+idempotency of its own.
+
+**A turn left by an invocation that was never retried is resumed by the next
+one** (T-34). Cancelled between attempts or killed, the turn stays claimed;
+the next invocation's boot asks the model to continue it, and the next
+message joins it, or follows it in the same drain. The
+left turn's tools run under the next invocation's `ctx`, so a call it had
+made can be made again under a new key. Today: let Restate retry the
+invocation rather than kill it.
+
+**A cancellation right after the prompt was submitted leaves it queued** (C-3,
+A-43). Before OpenCode takes the prompt up, an interrupt does not remove it:
+the next turn asks the model the cancelled message first, alone, then its
+own. Today: nothing to do; expect the extra model request.
+
+**A cancelled turn waits for a tool that read its signal** (C-5, A-29).
+OpenCode lets such a tool stop on its own, and waits up to about 5 s for it
+before the turn ends. Today: heed the signal, or do not read it.
+
+**No instruction file is read** (T-38, A-50). OpenCode reads `AGENTS.md` and
+a config's instruction files through a host environment its embedded profile
+does not give it, so none reaches the model, `machine: true` included.
+Today: put instructions in `config` or an agent's prompt.
+
+**`ctx.suspendable` has no effect in an OpenCode tool** (U-6). The whole turn
+runs in one stoppable scope, so a tool's call holds the process for as long
+as it takes. Today: keep a tool's calls short, or do long waits outside the
+turn.
+
+**A history read waits behind a running turn** (T-7, T-35). OpenCode's
+database is a handler's only (its boot migrates it), so `history` is a
+handler, which waits in the key's queue. Today: nothing to do.
+
+**A table of yours in the database `opencode` fails every boot** (A-32), with
+a plain `Error` that Restate retries without end. Today: put your tables in
+`ctx.db`.
+
+**OpenCode reads some of the machine whatever `machine` says** (A-51, T-38).
+Its boot makes its directories, stores the working directory as the
+session's location, and its Bedrock and Vertex plugins read the machine's
+AWS and gcloud configuration files into memory when they are there. Today:
+run the service where those files are not, or are the deployment's own
+([OpenCode](opencode.md#what-opencode-is-shown-of-the-machine)).
+
+**A model request's span can end a moment late** (T-41). OpenCode reports a
+response's end by an event, so in Restate's UI a model request's span may
+end a moment after its step's first tool call started; a title request has
+no span. Today: nothing to do.
 
 ## Exactly
 

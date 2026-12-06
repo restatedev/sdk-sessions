@@ -5,10 +5,12 @@
 // licence. A database opens through the addon, a handler runs attempt by
 // attempt as docs/sessions/testing.md shows, `withPi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
-// session object, `@restatedev/agents/langgraph` fails naming the package it
-// lacks, and the install is weighed. LangGraph's packages, installed next as
-// docs/agents/langgraph.md names them, let `withLangGraph` with a tool load and
-// type-check in a session object too. Then the tutorial
+// session object, `@restatedev/agents/langgraph` and `/opencode` fail naming
+// the package they lack, and the install is weighed. LangGraph's packages,
+// installed next as docs/agents/langgraph.md names them, let `withLangGraph`
+// with a tool load and type-check in a session object too, and OpenCode's, as
+// docs/agents/opencode.md names them, `withOpenCode` with a plugin's tool.
+// Then the tutorial
 // (packages/template) as a reader copies it, installed with npm from the
 // same tarballs: its lessons type-check, and lesson 1 serves and answers
 // Restate's discovery request.
@@ -233,14 +235,17 @@ writeFileSync(
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/pi type-checks');
 
-// LangGraph's packages are not installed yet: its integration says what is missing.
-try {
-  output(process.execPath, ['--input-type=module', '-e', `await import('@restatedev/agents/langgraph')`], app);
-  throw new Error('@restatedev/agents/langgraph loaded without its framework');
-} catch (error) {
-  const missing = /Cannot find (?:package|module) '([^']+)'/.exec(String((error as { stderr?: string }).stderr));
-  if (!missing) throw error;
-  console.log(`@restatedev/agents/langgraph needs ${missing[1]}`);
+// LangGraph's and OpenCode's packages are not installed yet: each integration says what is missing.
+for (const subpath of ['langgraph', 'opencode']) {
+  try {
+    output(process.execPath, ['--input-type=module', '-e', `await import('@restatedev/agents/${subpath}')`], app);
+  } catch (error) {
+    const missing = /Cannot find (?:package|module) '([^']+)'/.exec(String((error as { stderr?: string }).stderr));
+    if (!missing) throw error;
+    console.log(`@restatedev/agents/${subpath} needs ${missing[1]}`);
+    continue;
+  }
+  throw new Error(`@restatedev/agents/${subpath} loaded without its framework`);
 }
 
 // What the install weighs, with pi's packages.
@@ -335,6 +340,81 @@ writeFileSync(
 );
 run(bin('tsc'), ['-p', app]);
 console.log('@restatedev/agents/langgraph type-checks');
+
+// OpenCode's packages, as docs/agents/opencode.md installs them, at the exact versions this repository tests (and
+// zod, for a tool's input): `withOpenCode` with a plugin's tool loads in a session object and type-checks. Nothing
+// boots OpenCode here: the factory boots it at a closure's first use.
+const opencode = ['@opencode/core', '@opencode/plugin', '@opencode/sdk', '@opencode/server', 'effect'];
+run(
+  'npm',
+  [
+    'install',
+    '--no-audit',
+    '--no-fund',
+    '--loglevel=error',
+    ...opencode.map((name) => `${name}@${agents.devDependencies[name]}`),
+  ],
+  { cwd: app },
+);
+writeFileSync(
+  join(app, 'opencode.ts'),
+  `import * as restate from '@restatedev/sessions';
+import type { Plugin } from '@opencode/plugin';
+import { z } from 'zod';
+import { database, openOpenCode, stoppedBy, withOpenCode } from '@restatedev/agents/opencode';
+
+// A tool that reaches its invocation's ctx, given by a plugin made for each invocation.
+const tools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'double.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      editor.add({
+        name: 'double',
+        description: 'Doubles a number.',
+        input: z.object({ n: z.number() }),
+        options: { codemode: false },
+        execute: async ({ n }) => ({ content: \`\${2 * n} (\${ctx.request.id})\` }),
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+const opencode = withOpenCode({
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [tools(ctx)],
+});
+
+export const teller = restate.sessionObject({
+  name: 'teller',
+  handlers: {
+    chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message, { requestId: ctx.request.id })),
+    history: (ctx) => opencode(ctx, async ({ messages }) => (await messages()).map((m) => m.type)),
+  },
+});
+const loaded = [database, openOpenCode, stoppedBy, opencode].every((f) => typeof f === 'function');
+console.log(loaded && Object.keys(teller).length > 0 ? '@restatedev/agents/opencode runs' : 'no OpenCode integration');
+`,
+);
+run(process.execPath, ['opencode.ts'], { cwd: app });
+writeFileSync(
+  join(app, 'tsconfig.json'),
+  JSON.stringify({
+    compilerOptions: {
+      target: 'esnext',
+      module: 'nodenext',
+      strict: true,
+      noEmit: true,
+      allowImportingTsExtensions: true,
+      types: [],
+      skipLibCheck: true,
+    },
+    include: ['agent.ts', 'attempts.ts', 'langgraph.ts', 'opencode.ts'],
+  }),
+);
+run(bin('tsc'), ['-p', app]);
+console.log('@restatedev/agents/opencode type-checks');
 
 // The tutorial as a reader copies it (without what the workspace's install put in it), its two packages and the
 // addons pointed at their tarballs as the project above has them, and installed with npm.

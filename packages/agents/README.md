@@ -1,7 +1,7 @@
 # @restatedev/agents
 
-Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi and
-LangGraph. An integration here is a framework's own storage moved into a
+Agent frameworks on [`@restatedev/sessions`](../sessions/README.md): pi,
+LangGraph and OpenCode. An integration here is a framework's own storage moved into a
 session object's database (`ctx.db`), plus the little a turn needs to
 survive a crash in a handler and to stop when it is cancelled. You write a
 plain `restate.sessionObject`, open the framework over `ctx.db` with the
@@ -15,14 +15,16 @@ optional peer dependency, so nothing is installed for you: install the
 packages of the entry you use beside `@restatedev/sessions`, so that your
 code and the integration share them.
 
-| Entry                          | Framework  | Packages to install                                                                                       |
-| ------------------------------ | ---------- | --------------------------------------------------------------------------------------------------------- |
-| `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0` |
-| `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`   |
+| Entry                          | Framework  | Packages to install                                                                                                 |
+| ------------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------- |
+| `@restatedev/agents/pi`        | pi-durable | `@earendil-works/pi-durable` `~1.8.0`, `@earendil-works/pi-ai` `~1.8.0`, `@earendil-works/chord` `~1.8.0`           |
+| `@restatedev/agents/langgraph` | LangGraph  | `@langchain/langgraph` `^1.7.3`, `@langchain/langgraph-checkpoint` `^1.2.2`, `@langchain/core` `^1.4.0`             |
+| `@restatedev/agents/opencode`  | OpenCode   | `@opencode/core`, `@opencode/plugin`, `@opencode/sdk`, `@opencode/server` exactly `2.4.5`, `effect` exactly `4.1.0` |
 
 The model's key is read from the environment of the process that serves the
-session object, not from Restate: pi's `openaiProvider()` and LangChain's
-`ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
+session object, not from Restate: pi's `openaiProvider()`, LangChain's
+`ChatOpenAI` and OpenCode's OpenAI provider read `OPENAI_API_KEY`, and each
+other provider its own variable
 ([the model's key](../../docs/agents/pi.md#the-models-key)).
 
 A handler is not replayed: a retried attempt runs from its first line,
@@ -53,15 +55,16 @@ the same:
   that call's invocation and ends the turn the same way; no model request is
   answered after it. The next message takes one model request, which holds
   the cancelled message. A tool that ignores the signal runs to its end: pi
-  waits for it, then ends the turn as cancelled; LangGraph ends the turn at
-  once and leaves the tool's function running.
+  waits for it, then ends the turn as cancelled; LangGraph and OpenCode end
+  the turn at once and leave the tool's function running.
 - **An attempt that ends mid-request stops too:** its request is aborted,
   and the retried attempt asks again. pi counts each such cut-off with the
   model's errors against its retry policy: a request cut off four times ends
-  the turn unanswered. LangGraph asks again with no limit.
+  the turn unanswered. LangGraph asks again with no limit. OpenCode resumes
+  the turn, asking the model to continue.
 - **Each step of a turn is a span** in Restate's UI, which only shows it:
   pi's model requests and tool calls; LangGraph's nodes, model requests and
-  tool calls.
+  tool calls; OpenCode's model requests and tool calls.
 
 So a tool's call to another object does not suspend the invocation, unless
 the tool awaits it in `ctx.suspendable`. A call outside a
@@ -287,11 +290,120 @@ The pieces, for a need the factory does not cover: `SqlCheckpointSaver`,
   and runs no node more. The run fails, which ends the invocation as
   cancelled. The history holds the cancelled message with no reply.
 
+## OpenCode
+
+Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Until the next
+release, `@restatedev/agents` with this entry is packed from this
+repository's `main` ([OpenCode](../../docs/agents/opencode.md#install)).
+
+`withOpenCode(options)` is configured once, at module scope, and runs each
+invocation's closure:
+
+```ts
+const opencode = withOpenCode({
+  config: { default_agent: 'build' },
+  model,
+  agent: 'build',
+  plugins: (ctx) => [tools(ctx)],
+});
+
+chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message)),
+history: (ctx) => opencode(ctx, ({ messages }) => messages()),
+```
+
+`options` are `openOpenCode`'s options without `restart`, which the factory
+picks, and the session's `model`, `agent` and id (`session`, default
+`'ses_main'`). A tool reaches OpenCode through a plugin, so `plugins` may be
+a function of the invocation's `ctx`, called once per invocation; a plugin
+decided per call can also be pushed onto the closure's `plugins`. The host
+boots on the key's database `opencode`, beside `ctx.db` (OpenCode boots only
+on a database that is empty or its own). The closure gets, fresh for each
+invocation:
+
+- `plugins`: the options' plugins, a fresh array; push more before the first `ask` or `host()`.
+- `ask(message, { requestId })`: a turn under the message id `msg_` + `requestId` (default: the invocation id);
+  returns the answer's text.
+- `messages()`: the session's messages, `[]` for a key never written; resumes no turn.
+- `host()`: OpenCode's host, booted for writing; `ask` uses the same one.
+
+Exported types: `OpenCodeOptions`, `OpenCode`, `OpenCodeMessage`, `AskOptions`, `OpenOptions`, `Host`, `Restart`,
+`Fence`.
+
+`ask` waits for the boot's sweep, creates the session if it is missing, and
+submits the prompt unless the session holds its message id: one id is one
+turn, so a second turn in one invocation passes another `requestId`. A turn
+that does not succeed is a `TerminalError` (`unanswered: <outcome>`). It
+waits for the answer in `stoppedBy`. `messages()` boots a host of its own with
+`restart: 'none'`, closed before it returns, unless this invocation has
+booted one for writing. Nothing is booted until the closure uses it, and
+what was booted is closed when the closure ends. History is read in a
+handler, not a view: `database()` takes a handler's `ctx.db` only, and the
+boot migrates. OpenCode's client types do not reach this package (its
+`OpenCode.Interface` resolves to `any`), so `messages()` returns
+`OpenCodeMessage`, which names the fields read here. A turn left by an
+invocation that was never retried is resumed by the next boot for writing,
+not aborted: there is no counterpart of pi's `abortLeft`. Each model request
+(OpenCode's step) and each tool call of a turn is a span, `model` and the
+provider's and the model's ids, or `tool` and the tool's name, from
+OpenCode's own events and tool hooks, through a plugin the factory adds.
+
+A resumed turn asks the model to continue, and a cut-off tool call comes back
+under a new call id, with the same input: a tool keys its call to another
+object by `ctx.request.id` and its input
+([tools](../../docs/agents/opencode.md#tools) says what that gives up).
+
+By default nothing of the machine OpenCode runs on reaches the model: no
+skill, config or instruction file of the home, of OpenCode's config directory
+or of the working directory, no environment
+block (the working directory's path, the platform), and no environment
+variable. The model is told what the plugins and `config` say, besides
+OpenCode's own prompts and today's date. The option `machine: true` gives OpenCode's own discovery back,
+for a coding agent in a checked-out repository: the skills of
+`~/.claude/skills`, `~/.agents/skills`, `~/.config/opencode/skills` and of
+the working directory's `.claude`, `.agents` and `.opencode` go into the
+system prompt of every model request, with the environment block. No
+instruction file (an agents file, the files a config names) is read either way:
+OpenCode reads them through a host environment its embedded profile does not
+give it. Either way the logins of an OpenCode command line
+(`~/.local/share/opencode/auth.json`) are never read or copied into the key's
+database; a provider's key comes from the environment variable the provider
+names, or the config
+([T-38, A-50, A-51](../../docs/semantics.md#what-opencode-takes-from-the-machine)).
+
+The pieces, for a need the factory does not cover: `openOpenCode`,
+`database`, `stoppedBy`.
+
+- `openOpenCode(database(ctx.db, name), options)`: the host on a database of
+  the key's own. Its `fence` option (`{ closed: false }` by default) fails
+  every later statement once you set `closed`; the tests use it.
+- Submit the prompt under a message id of the request's own; a retry finds it
+  in the session and waits for its turn. The boot resumes a turn a crash
+  left (`restart: 'resume'`, the default).
+- `stoppedBy` keeps the whole turn alive in a `ctx.stoppable` scope of its
+  own, its tools and their calls included.
+- `ctx.suspendable` in a tool has no effect: the turn's scope is one it does
+  not stop. OpenCode's next boot fails a running tool call as interrupted, so
+  the result of a call suspended on would be lost.
+- History is read in a handler (with `restart: 'none'`), not a view.
+- A host booted this way shows no spans.
+- **Stopping a turn:** wait for the turn with
+  `stoppedBy(ctx, host, sessionID, wait)`, and close the host once the
+  handler is done (the factory does). A cancellation
+  interrupts the session's turn (`session.interrupt`), which OpenCode stores
+  and which stops a response that is streaming; the wait then fails, which
+  ends the invocation as cancelled. The history holds the partial reply
+  written so far. OpenCode hands its model request no signal: one that has
+  not started streaming is aborted only as the host closes, through the
+  `fetch` the entry gives OpenCode (over `openOpenCode`'s `fetch` option). A
+  provider configured with a `fetch` of its own bypasses it.
+
 ## Tables
 
 The integrations' tables are in `ctx.db`: `restate_pi_*` (pi's) and `restate_withpi_writer` (which invocation last
-wrote pi's storage), and `restate_langgraph_*` (LangGraph's checkpoints, schema `restate_langgraph`). Give yours other
-names: a table of yours named `restate_withpi_writer` with another shape fails every pi turn.
+wrote pi's storage), and `restate_langgraph_*` (LangGraph's checkpoints, schema `restate_langgraph`). OpenCode keeps
+its own database, the key's database `opencode`, beside `ctx.db`. Give yours other names: a table of yours named
+`restate_withpi_writer` with another shape fails every pi turn, and a table of yours in `opencode` fails every OpenCode
+boot.
 
 ## Tests
 
@@ -300,9 +412,11 @@ names: a table of yours named `restate_withpi_writer` with another shape fails e
 the next attempt, turns stopped during a model request and a tool's call
 (`test/stop.test.ts`), a long tool kept alive and stopped
 (`test/tools.test.ts`), and a tool awaiting its call in `ctx.suspendable`
-(`test/suspendable.test.ts`); pi-durable's and LangGraph's storage suites;
-and a check that each entry reaches only its own framework. `test/slow.ts`
-(pi) and `test/slow-langgraph.ts` are session objects whose model takes
+(`test/suspendable.test.ts`); pi-durable's and LangGraph's storage suites,
+OpenCode's database seam (`test/opencode-db.test.ts`) and what OpenCode takes
+from the machine (`test/opencode-machine.test.ts`); and a check that each
+entry reaches only its own framework. `test/slow.ts` (pi),
+`test/slow-langgraph.ts` and `test/slow-opencode.ts` are session objects whose model takes
 `SLOW_SECONDS` (default 75) to answer, with a tool whose call takes
 `SLOW_TOOL_SECONDS` (in `ctx.suspendable` with `SLOW_TOOL_SUSPENDS=1`) or
 that works `SLOW_WORK_SECONDS`, for a real server (give `PORT`;

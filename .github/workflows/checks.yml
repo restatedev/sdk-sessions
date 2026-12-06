@@ -51,7 +51,7 @@ jobs:
       # VM is freed once the attempt ends.
       - run: pnpm --filter e2e explicit-recovery
       - run: pnpm --filter e2e leak
-      # A turn of pi and of LangGraph (scripted models) kept alive,
+      # A turn of pi, of LangGraph and of OpenCode (scripted models) kept alive,
       # suspended, cancelled, crashed and failed, as docs/semantics.md says.
       - run: pnpm --filter e2e turns
       # A failed crash run keeps its services' and the server's logs, a failed

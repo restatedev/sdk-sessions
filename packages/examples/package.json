@@ -2,7 +2,7 @@
   "name": "examples",
   "version": "0.1.0",
   "private": true,
-  "description": "Restate session objects, and pi and LangGraph on them: each a file you run with node",
+  "description": "Restate session objects, and pi, LangGraph and OpenCode on them: each a file you run with node",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -16,6 +16,7 @@
     "@langchain/core": "1.4.0",
     "@langchain/langgraph": "1.7.3",
     "@langchain/openai": "1.8.4",
+    "@opencode/plugin": "2.4.5",
     "@restatedev/agents": "workspace:*",
     "@restatedev/sessions": "workspace:*",
     "zod": "4.6.7"

@@ -1,7 +1,8 @@
-// The handlers of the docs' teller programs (packages/examples/docs/pi-teller.ts
-// and langgraph-teller.ts), as they are written there, with scripted models:
-// `chatWithId`, whose message carries an id of the caller's, and LangGraph's
-// `history` view, which packages/examples/basic/langgraph.ts has too.
+// The handlers of the docs' teller programs (packages/examples/docs/pi-teller.ts,
+// langgraph-teller.ts and opencode-teller.ts), as they are written there, with
+// scripted models: `chatWithId`, whose message carries an id of the caller's,
+// and LangGraph's `history` view, which packages/examples/basic/langgraph.ts
+// has too.
 import { describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
 import { AIMessage, type BaseMessage, HumanMessage } from '@langchain/core/messages';
@@ -14,6 +15,9 @@ import { int, obj } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
 import { withLangGraph } from '@restatedev/agents/langgraph';
 import { withPi } from '@restatedev/agents/pi';
+import { withOpenCode } from '@restatedev/agents/opencode';
+import type { Plugin } from '@opencode/plugin';
+import { MODEL, script, scriptedPlugin, teller as openCodeTeller } from './fakes/opencode.ts';
 import { Teller } from './fakes/langgraph.ts';
 import { fakeProvider, teller, textOf } from './fakes/pi.ts';
 import { bankDyingIn } from './attempt.ts';
@@ -197,4 +201,51 @@ describe("LangGraph's basic example (packages/examples/basic/langgraph.ts)", () 
       { role: 'assistant', text: 'Ask me to "move 5 from 1 to 2", or to "audit" the books.' },
     ]);
   });
+});
+
+/** OpenCode's example's tool, with its key: the invocation and the call's input. */
+const openCodeTools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'teller.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'transfer',
+        description: 'Move an amount of money from one account to another.',
+        input: z.object({ from: z.number(), to: z.number(), amount: z.number().min(1) }),
+        options: { codemode: false },
+        execute: async (move) => {
+          const idempotencyKey = `${ctx.request.id}:${JSON.stringify(move)}`;
+          return { content: await ctx.rpc(books, 'main', { idempotencyKey }).transfer(move) };
+        },
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+
+describe("OpenCode's teller (packages/examples/docs/opencode-teller.ts)", () => {
+  const bank = restate.sessionObject({ name: 'opencode_teller', handlers: {} });
+
+  it('chatWithId, asked twice under one id by two invocations: one answer, one model turn, one transfer', async () => {
+    script.requests.length = 0;
+    script.reply = openCodeTeller;
+    const opencode = withOpenCode({
+      config: { default_agent: 'build' },
+      model: MODEL,
+      agent: 'build',
+      plugins: (ctx) => [scriptedPlugin, openCodeTools(ctx)],
+    });
+    // As the example's `chatWithId`.
+    const chatWithId = (ctx: restate.SessionContext, { id, message }: { id: string; message: string }) =>
+      opencode(ctx, ({ ask }) => ask(message, { requestId: id }));
+    const { object, calls } = bankDyingIn(bank, []);
+    const first = await object.run('inv1', (ctx) => chatWithId(ctx, ORDER)).result;
+    const second = await object.run('inv2', (ctx) => chatWithId(ctx, ORDER)).result;
+    expect(first).toBe('Done: moved 4');
+    expect(second).toBe(first);
+    // The message, then the tool's result: one turn.
+    expect(script.requests).toHaveLength(2);
+    expect(calls).toHaveLength(1);
+  }, 20_000);
 });

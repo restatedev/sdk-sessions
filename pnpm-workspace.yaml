@@ -8,6 +8,7 @@ linkWorkspacePackages: true
 # Dependencies whose install scripts run (npm ran them all).
 allowBuilds:
   '@google/genai': true
+  '@parcel/watcher': true
   # testcontainers' ssh2 and its optional native speed-up: not built, the JS fallback is enough.
   cpu-features: false
   esbuild: true

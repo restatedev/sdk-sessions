@@ -1,6 +1,6 @@
 // A turn of each integration stopped by the attempt's stop signal, offline,
 // on the slow services' scripted models (test/slow.ts, test/slow-langgraph.ts,
-// shaped as the examples): a
+// test/slow-opencode.ts, shaped as the examples): a
 // cancellation during a model request ends the request as aborted at once,
 // the turn with the `CancelledError`, and the next message takes one request;
 // the attempt's end during a model request ends the request as aborted,
@@ -9,12 +9,16 @@
 // await, ends the turn with the `CancelledError`, and no model request is
 // answered after it; the integration asks to cancel nothing itself (the
 // driver cancels the calls in flight: the sessions package's e2e semantics
-// test, "a call the handler does not await takes the cancellation").
+// test, "a call the handler does not await takes the cancellation"). OpenCode's
+// slow model has not started its response until it answers (OpenCode gives it
+// no signal, but the host's fetch carries one); a response that streams is
+// stopped too.
 import { performance } from 'node:perf_hooks';
 import * as restate from '@restatedev/sessions';
 import { describe, expect, it } from 'vitest';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { withPi } from '@restatedev/agents/pi';
 import { asked } from './fakes/slow.ts';
@@ -30,6 +34,7 @@ type Answer = (
 const services: [string, { readonly name: string }, Answer][] = [
   ['pi', slow, pi],
   ['LangGraph', slowLangGraph, langgraph],
+  ['OpenCode', slowOpenCode, opencode],
 ];
 
 /** The requests since `from`: what each asked last, of how many user messages, and how it ended. */
@@ -69,7 +74,7 @@ describe.each(services)('%s, stopped during a model request', (_name, object, an
     expect(retried).toMatch(/^Answered after 0.1 s/);
     expect(since(from)).toEqual([
       { text: 'First', users: 1, how: 'aborted' },
-      // The turn resumed: asked again.
+      // The turn resumed: asked again (pi, LangGraph), or asked to continue (OpenCode).
       { text: expect.any(String), users: expect.any(Number), how: 'answered' },
     ]);
   }, 20_000);
@@ -108,6 +113,35 @@ describe.each(services)('%s, cancelled during a tool call', (_name, object, answ
     ]);
     expect(naps).toHaveLength(1);
   }, 20_000);
+});
+
+describe('OpenCode, cancelled during a model request', () => {
+  it.each([
+    // OpenCode gives such a request no signal: the host's fetch, which the cancellation aborts, is all it has.
+    ['before the response starts', 'waits' as const],
+    // OpenCode's interrupt cancels the response.
+    ['while its response streams', 'streams' as const],
+  ])(
+    '[C-3][A-31][T-36][C-10][A-27] %s: the request ends as aborted at once, the turn with the CancelledError',
+    async (_when, response) => {
+      const from = asked.length;
+      const o = objectOf(slowOpenCode, async () => undefined);
+      const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 30, response }));
+      await until(() => asked.length > from, 'the model request');
+      first.cancel();
+      await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+      const [request] = asked.slice(from);
+      expect(request).toMatchObject({ text: expect.stringContaining('First'), how: 'aborted' });
+      expect(request!.ended! - request!.began).toBeLessThan(1_000);
+      const second = await o.run('inv2', (ctx) => opencode(ctx, 'Second', { seconds: 0.1, response })).result;
+      expect(second).toMatch(/^Answered after 0.1 s/);
+      expect(since(from)).toEqual([
+        { text: expect.stringContaining('First'), users: 1, how: 'aborted' },
+        { text: expect.stringContaining('Second'), users: 2, how: 'answered' },
+      ]);
+    },
+    20_000,
+  );
 });
 
 describe('pi, after a cancellation during a model request', () => {

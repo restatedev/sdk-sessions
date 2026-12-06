@@ -20,7 +20,8 @@ it, one of each for every key (`alice`, `bob`, …).
 This repository has two libraries:
 
 - **[`@restatedev/sessions`](packages/sessions/README.md)**: the Restate TypeScript SDK plus `restate.sessionObject`.
-- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object, pi and LangGraph. The
+- **[`@restatedev/agents`](packages/agents/README.md)**: agent frameworks on a session object, pi, LangGraph and
+  OpenCode. The
   framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
 Session objects run on Restate's explicit recovery protocol, so they need the
@@ -179,6 +180,27 @@ commits of each step. Here the same turn as above, on LangGraph:
 
 ![Waterfall for an invocation of planner/alice/chat with one attempt: the spans node model and model scripted/planner, node tools and tool check_stock with its call to stock/count, node model again, node tools with tool quote and tool reserve side by side, and a last node model, with a commit after each step](docs/images/ui-langgraph-turn-waterfall.png)
 
+## OpenCode on a session object
+
+`withOpenCode` of `@restatedev/agents/opencode` runs OpenCode embedded in the handler, on a database of the key's own;
+it is on `main`, and comes to npm with the next release ([install](docs/agents/opencode.md#install)). It is configured
+once, its tools given by plugins; a handler of yours then runs a turn of OpenCode's session per invocation
+([`basic/opencode.ts`](packages/examples/basic/opencode.ts)):
+
+```ts
+const opencode = withOpenCode({
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [tools(ctx)],
+});
+
+chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message)),
+```
+
+By default OpenCode is shown nothing of the machine it runs on: no skill, instruction or config file of the home or the
+working directory reaches the model.
+
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
@@ -190,8 +212,8 @@ commits of each step. Here the same turn as above, on LangGraph:
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
   [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
 - Agents: [overview](docs/agents/README.md), [`withPi`](docs/agents/pi.md),
-  [`withLangGraph`](docs/agents/langgraph.md), [turns](docs/agents/turns.md), [tools](docs/agents/tools.md),
-  [limits](docs/agents/limits.md).
+  [`withLangGraph`](docs/agents/langgraph.md), [`withOpenCode`](docs/agents/opencode.md), [turns](docs/agents/turns.md),
+  [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
   [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus

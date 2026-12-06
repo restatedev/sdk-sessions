@@ -1,5 +1,5 @@
 // Test only: what the slow services' scripted models (test/slow.ts,
-// test/slow-langgraph.ts) share:
+// test/slow-langgraph.ts, test/slow-opencode.ts) share:
 // a request that takes a given number of seconds to answer, and the record
 // of every request of this process, which a service's `asked` handler
 // returns. A request ends at once when the framework hands the model an
@@ -83,7 +83,8 @@ export const attempted = (id: string, turn: Turn) => {
  * `configure` on the root; and `again` asks `again`'s text in a second
  * closure, of a second factory, after the first closure's `ask`. `requestId`
  * and `againId` are the two asks' request ids (by default the invocation id).
- * `model` and `configures` are pi's only.
+ * `model` and `configures` are pi's only. With `partial` (OpenCode only), a
+ * request's response streams that text at once, before its reply.
  */
 export interface Turn extends Napping {
   text: string;
@@ -100,6 +101,7 @@ export interface Turn extends Napping {
   refuses?: number;
   retryAfter?: number;
   holds?: boolean;
+  partial?: string;
 }
 
 /**

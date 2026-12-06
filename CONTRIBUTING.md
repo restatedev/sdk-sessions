@@ -40,7 +40,7 @@ pnpm --filter e2e versions            # ~15 s: an object across deployments, a r
 pnpm --filter e2e crash               # ~4 min: the sessions through crashes
 pnpm --filter e2e explicit-recovery   # session objects on the explicit recovery protocol
 pnpm --filter e2e leak                # an attempt's VM freed once the attempt ends (no server)
-pnpm --filter e2e turns               # ~2 min: pi's and LangGraph's turns as docs/semantics.md says
+pnpm --filter e2e turns               # ~2 min: pi's, LangGraph's and OpenCode's turns as docs/semantics.md says
 ```
 
 `real-model` runs the turns with a real model, and is not in CI: `OPENAI_API_KEY=… pnpm --filter e2e real-model`.

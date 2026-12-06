@@ -6,7 +6,8 @@
 // hands it, and ends the turn with the `CancelledError`; the attempt's end
 // aborts it too, and the retried attempt goes on. A tool that ignores
 // its signal runs to its end: pi waits for it before the turn ends as
-// cancelled; LangGraph ends the turn at once and leaves it running. LangGraph runs a reply's tool calls together:
+// cancelled; LangGraph and OpenCode end the turn at once and leave it
+// running. LangGraph runs a reply's tool calls together:
 // both are kept alive, and both stopped. LangGraph's callbacks reach a tool a
 // node invokes, and not a tool's function called directly.
 import { performance } from 'node:perf_hooks';
@@ -19,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 import { KeepRunAlive } from '@restatedev/agents/langgraph';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { asked } from './fakes/slow.ts';
 import { objectOf, until } from './attempt.ts';
 
@@ -31,6 +33,7 @@ type Answer = (
 const services: [string, { readonly name: string }, Answer][] = [
   ['pi', slow, pi],
   ['LangGraph', slowLangGraph, langgraph],
+  ['OpenCode', slowOpenCode, opencode],
 ];
 
 /** The runs of the tool's work since `from`. */
@@ -102,6 +105,17 @@ describe('a tool that ignores its signal, cancelled while it works', () => {
     expect(work!.ended!).toBeLessThanOrEqual(ended);
     // The model is not asked for the tool's result: its request is aborted as it starts.
     expect(asked.slice(from).filter((r) => r.text !== '(work)' && r.how === 'answered')).toHaveLength(1);
+  }, 20_000);
+
+  it('[C-5][A-29] OpenCode: a tool that read its signal is let stop on its own: the interrupt waits for it (it settles within OpenCode’s grace), and the turn then ends with the CancelledError', async () => {
+    const from = asked.length;
+    const o = objectOf(slowOpenCode, async () => undefined);
+    const first = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, workSeconds: 0.5, heeds: false }));
+    await until(() => worked(from).length > 0, 'the tool’s work');
+    first.cancel();
+    await expect(first.result).rejects.toBeInstanceOf(restate.CancelledError);
+    // The tool's work ran to its end before the turn did.
+    expect(worked(from)[0]).toMatchObject({ how: 'answered' });
   }, 20_000);
 
   it('[C-5][A-23] LangGraph: the run ends with the CancelledError at once, and the tool’s function runs on to its end', async () => {

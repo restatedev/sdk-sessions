@@ -10,7 +10,8 @@
 // A session object per integration, wired to the provider as its example in
 // packages/examples/basic is (the same model ids and options), with one tool,
 // `nap`, which calls a slow callee (NAP_SECONDS) with the example's
-// idempotency key, in `ctx.suspendable`, and a `history` handler (a view for
+// idempotency key, in `ctx.suspendable` for pi and LangGraph (OpenCode cannot
+// suspend a tool's call: U-6), and a `history` handler (a view for
 // LangGraph). Each runs in a process of its own (`node real-model.ts serve
 // <name>`), which a check kills. Restate keeps its default inactivity timeout
 // (a minute) and the services their default heartbeat, so the ten-second call
@@ -43,9 +44,11 @@ import { tool } from '@langchain/core/tools';
 import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { ChatOpenAI } from '@langchain/openai';
+import type { Plugin } from '@opencode/plugin';
 import { z } from 'zod';
 import { withPi } from '@restatedev/agents/pi';
 import { withLangGraph } from '@restatedev/agents/langgraph';
+import { type OpenCodeMessage, withOpenCode } from '@restatedev/agents/opencode';
 import { spawnServer } from './restate-server.ts';
 import {
   ADMIN,
@@ -165,8 +168,50 @@ const realLangGraph = restate.sessionObject({
   },
 });
 
+// OpenCode, wired as examples/basic/opencode.ts.
+const openCodeNapper = napperOf('RealOpenCodeNap');
+const napTools = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'real.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'nap',
+        description: NAP,
+        input: z.object({}),
+        options: { codemode: false },
+        execute: async (input) => {
+          const idempotencyKey = `${ctx.request.id}:${JSON.stringify(input)}`;
+          return { content: await ctx.rpc(openCodeNapper, ctx.key, { idempotencyKey }).nap(NAP_SECONDS) };
+        },
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+const opencode = withOpenCode({
+  config: { default_agent: 'build' },
+  model: { providerID: 'openai', id: 'gpt-6-sol' },
+  agent: 'build',
+  plugins: (ctx) => [napTools(ctx)],
+});
+const textOf = (m: OpenCodeMessage) =>
+  m.text ?? (m.content ?? []).flatMap((c) => (c.type === 'text' && c.text ? [c.text] : [])).join('');
+const realOpenCode = restate.sessionObject({
+  name: 'RealOpenCode',
+  handlers: {
+    chat: (ctx, message: string) => opencode(ctx, ({ ask }) => ask(message)),
+    history: (ctx) =>
+      opencode(ctx, async ({ messages }) =>
+        (await messages()).flatMap((m) =>
+          m.type === 'user' || m.type === 'assistant' ? [{ role: m.type, text: textOf(m) }] : [],
+        ),
+      ),
+  },
+});
+
 interface Framework {
-  name: 'pi' | 'LangGraph';
+  name: 'pi' | 'LangGraph' | 'OpenCode';
   service: string;
   napper: string;
   port: number;
@@ -182,6 +227,13 @@ const frameworks: Framework[] = [
     napper: 'RealLangGraphNap',
     port: 9189,
     services: [realLangGraph, langGraphNapper],
+  },
+  {
+    name: 'OpenCode',
+    service: 'RealOpenCode',
+    napper: 'RealOpenCodeNap',
+    port: 9190,
+    services: [realOpenCode, openCodeNapper],
   },
 ];
 

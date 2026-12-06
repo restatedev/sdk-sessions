@@ -6,7 +6,8 @@
 // on a call or a signal outside any scope, in `ctx.suspendable` itself, or a
 // tool does, a pi tool through `withPi` or a LangGraph tool through
 // `withLangGraph`, nor for one the process ends, a cancelled one, a killed or
-// paused one, or one a scope keeps alive.
+// paused one, or one a scope keeps alive, an OpenCode turn's included (which
+// does not suspend: its tool's `ctx.suspendable` keeps the attempt, U-6).
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as restate from '@restatedev/sessions';
@@ -25,6 +26,9 @@ import { MessagesAnnotation, StateGraph } from '@langchain/langgraph';
 import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import { withLangGraph } from '@restatedev/agents/langgraph';
+import type { Plugin } from '@opencode/plugin';
+import { withOpenCode } from '@restatedev/agents/opencode';
+import { MODEL, script, scriptedPlugin, textOf } from '../../agents/test/fakes/opencode.ts';
 import {
   admin,
   attach,
@@ -152,6 +156,39 @@ const langgraph = withLangGraph({
   },
 });
 
+/** OpenCode with the tool `wait`, which awaits the call the test answers in `ctx.suspendable`. */
+const waitPlugin = (ctx: restate.SessionContext): Plugin.Plugin => ({
+  id: 'logged.tools',
+  async setup(plugin) {
+    const transform = await plugin.tool.transform((editor) => {
+      for (const { id } of editor.list()) editor.remove(id);
+      editor.add({
+        name: 'wait',
+        description: 'Waits for an answer.',
+        input: z.object({}),
+        options: { codemode: false },
+        execute: async (input) => ({
+          content: await ctx.suspendable(() => wait(ctx, `${ctx.request.id}:${JSON.stringify(input)}`)),
+        }),
+      });
+    });
+    return () => transform.dispose();
+  },
+});
+const opencode = withOpenCode({
+  plugins: (ctx) => [scriptedPlugin, waitPlugin(ctx)],
+  config: { default_agent: 'build' },
+  model: MODEL,
+  agent: 'build',
+});
+// A tool round (`wait`) for the user's message, then the tool's result, said back.
+script.reply = ({ prompt }) => {
+  const last = prompt.at(-1)!;
+  return last.role === 'tool'
+    ? { text: `Done: ${textOf(last)}` }
+    : { call: { id: `call_wait_${Date.now()}`, name: 'wait', input: {} } };
+};
+
 const logged = restate.sessionObject({
   name: 'Logged',
   handlers: {
@@ -232,6 +269,11 @@ const kept = restate.sessionObject({
       await ctx.working(() => sleep(inactivityMs() * 1.5));
       return `attempt ${ctx.request.attempt}`;
     },
+    /**
+     * An OpenCode turn whose tool awaits the call the test answers in `ctx.suspendable`: the turn's scope keeps the
+     * attempt alive throughout (U-6), with heartbeats that keep up with the inactivity timeout.
+     */
+    code: async (ctx: restate.SessionContext, message: string) => opencode(ctx, ({ ask }) => ask(message)),
   },
 });
 
@@ -385,6 +427,16 @@ describe.skipIf(skip)('what the package logs of an attempt, against a Restate se
     await answerHeld('p1', 'paid');
     expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
     expect(await outcomes(id)).toEqual(['suspended', 'returned']);
+    expect(linesOf(id)).toEqual([]);
+  });
+
+  it('[U-6][S-40] an OpenCode turn whose tool awaits its call in ctx.suspendable past the inactivity timeout: no suspension, one attempt kept alive, no line', async () => {
+    const id = await send('LoggedKept/oc1/code', 'Wait for it');
+    await until('the call to the held object', () => held.has('LoggedHeld/oc1'));
+    await sleep(inactivityMs() * 1.5);
+    await answerHeld('oc1', 'paid');
+    expect(await attach(id)).toMatchObject({ status: 200, body: 'Done: paid' });
+    expect(await outcomes(id)).toEqual(['returned']);
     expect(linesOf(id)).toEqual([]);
   });
 

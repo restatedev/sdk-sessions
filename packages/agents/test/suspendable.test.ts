@@ -1,10 +1,12 @@
 // A tool that awaits its call of Restate's in `ctx.suspendable`, offline, on
-// the slow services' scripted models (test/slow.ts, test/slow-langgraph.ts). The
+// the slow services' scripted models (test/slow*.ts). In pi and LangGraph the
 // tool's scope is the one the call is made inside, so it stops counting
 // while the call is pending: the attempt keeps nothing alive, and Restate may
 // suspend it. Work of the tool's own before and after the call counts, and
 // so does another tool at work beside it. A turn cut off mid-call runs the
 // tool again with the same call id, whose call reaches the same invocation.
+// In OpenCode the scope is one that a `suspendable` does not stop, as it
+// cannot pick a suspended tool call up again: it changes nothing there.
 import type * as restate from '@restatedev/sessions';
 import { HumanMessage } from '@langchain/core/messages';
 import { RunnableLambda } from '@langchain/core/runnables';
@@ -15,6 +17,7 @@ import { describe, expect, it } from 'vitest';
 import { KeepRunAlive } from '@restatedev/agents/langgraph';
 import { answer as pi, slow } from './slow.ts';
 import { answer as langgraph, slowLangGraph } from './slow-langgraph.ts';
+import { answer as opencode, slowOpenCode } from './slow-opencode.ts';
 import { asked, type Napping } from './fakes/slow.ts';
 import { type Call, objectOf, until } from './attempt.ts';
 
@@ -115,6 +118,20 @@ describe.each(resuming)('%s, a tool awaiting its call in ctx.suspendable', (name
     expect(await retried.result).toMatch(/^Answered after 0.05 s/);
     // The first request's reply was stored: the model is asked again only for the tool's result.
     expect(requests(from)).toHaveLength(2);
+  }, 20_000);
+});
+
+describe('OpenCode, a tool awaiting its call in ctx.suspendable', () => {
+  it('[U-6][U-7] is kept alive as ever while the call is pending, and answers with the call’s result', async () => {
+    const from = asked.length;
+    const nap = napper();
+    const o = objectOf(slowOpenCode, nap.route);
+    const run = o.run('inv1', (ctx) => opencode(ctx, 'First', { seconds: 0.05, toolSeconds: 1, suspends: true }));
+    await until(() => nap.calls.length === 1, 'the tool’s call');
+    expect(o.open()).toBeGreaterThan(0);
+    nap.calls[0]!.answer();
+    expect(await run.result).toMatch(/^Answered after 0.05 s/);
+    expect(requests(from).filter((r) => r.how === 'answered')).toHaveLength(2);
   }, 20_000);
 });
 

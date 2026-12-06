@@ -87,6 +87,6 @@ Lesson 09 uses OpenAI's models, with your API key in `OPENAI_API_KEY`.
 
 - [`@restatedev/sessions`](https://github.com/restatedev/sdk-sessions/blob/main/packages/sessions/README.md) covers everything the
   lessons use, in full, and [`@restatedev/agents`](https://github.com/restatedev/sdk-sessions/blob/main/packages/agents/README.md) the
-  integrations, pi's and LangGraph's.
-- [The examples](https://github.com/restatedev/sdk-sessions/blob/main/packages/examples/README.md) put pi and LangGraph on a
+  integrations, pi's, LangGraph's and OpenCode's.
+- [The examples](https://github.com/restatedev/sdk-sessions/blob/main/packages/examples/README.md) put pi, LangGraph and OpenCode on a
   session object, with a tool that moves money in another object.
