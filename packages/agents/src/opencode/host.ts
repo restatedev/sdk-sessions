@@ -130,6 +130,17 @@ function isDatabaseReplacement(replacement: object): boolean {
   return Boolean(key && (replacement as Record<symbol, { source: unknown }>)[key]?.source === OpenCodeDatabase.node);
 }
 
+/** Wrap `baseFetch` so every request aborts when either the caller's signal (including `Request.signal`) or `stop` aborts. */
+export function abortableFetch(baseFetch: typeof globalThis.fetch, stop: AbortSignal): typeof globalThis.fetch {
+  return (input, init) => {
+    const upstream = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return baseFetch(input, {
+      ...init,
+      signal: upstream ? AbortSignal.any([upstream, stop]) : stop,
+    });
+  };
+}
+
 /** Boot OpenCode's workerd profile on `db` through `createEmbeddedRoutes` + `ServerFetch.build`. */
 export async function bootOpenCode(
   db: restate.Database,
@@ -138,14 +149,7 @@ export async function bootOpenCode(
   const alarm = { setAlarm: async () => {}, deleteAlarm: async () => {} };
   const profile = { storage: alarm as never, models: { fetch: false } };
   const requests = new AbortController();
-  const baseFetch = fetch ?? globalThis.fetch;
-  const abortable: typeof globalThis.fetch = (input, init) => {
-    const upstream = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    return baseFetch(input, {
-      ...init,
-      signal: upstream ? AbortSignal.any([upstream, requests.signal]) : requests.signal,
-    });
-  };
+  const abortable = abortableFetch(fetch ?? globalThis.fetch, requests.signal);
   let store: SessionStore.Interface | undefined;
   const routes = createEmbeddedRoutes(
     ServerWorkerd.serverOptions({ ...profile, config: { content: JSON.stringify(config) }, fetch: abortable }),

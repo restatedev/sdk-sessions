@@ -13,7 +13,7 @@ import { createModels } from '@earendil-works/pi-ai/models';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { bootOpenCode } from '../src/opencode/host.ts';
+import { abortableFetch, bootOpenCode } from '../src/opencode/host.ts';
 import { SpanTracker } from '../src/opencode/spans.ts';
 import { unwrapTerminal } from '../src/opencode/sql.ts';
 import { endOf, objectOf, type Span, until } from './attempt.ts';
@@ -195,6 +195,15 @@ describe('LangGraph fixes (AG-1, M-AG1, M-AG2, M-AG3, L-AG1)', () => {
       );
       const tuple = await saver.getTuple({ configurable: { thread_id: 't2', checkpoint_ns: 'ns-1' } });
       expect(tuple?.checkpoint.channel_values['__pregel_tasks']).toEqual([{ send: 'from-ns-1' }]);
+
+      // Numeric thread_id round-trips through put and getTuple (matching SQLite TEXT affinity).
+      await saver.put({ configurable: { thread_id: 1 } }, makeCheckpoint('num-cp', 4), {
+        source: 'input',
+        step: 0,
+        parents: {},
+      });
+      const numericTuple = await saver.getTuple({ configurable: { thread_id: 1 } });
+      expect(numericTuple?.checkpoint.id).toBe('num-cp');
     }).result;
   });
 
@@ -373,27 +382,34 @@ describe('OpenCode fixes (AG-2, AG-3, AG-4, AG-5, C1, M-AG5)', () => {
     ]);
   });
 
-  it('M-AG5: abortable fetch preserves Request.signal', async () => {
-    const object = objectOf(ocObj, async () => undefined);
+  it('M-AG5: abortableFetch preserves Request.signal when init.signal is omitted', async () => {
     let capturedSignal: AbortSignal | undefined;
-    const customFetch: typeof globalThis.fetch = async (_input, init) => {
+    const baseFetch: typeof globalThis.fetch = async (_input, init) => {
       capturedSignal = init?.signal ?? undefined;
       return new Response('{}', { status: 200 });
     };
-    await object.run('inv1', async (ctx) => {
-      const host = await bootOpenCode(database(ctx.db, 'opencode'), {
-        config: { default_agent: 'build' },
-        fetch: customFetch,
-      });
-      // Exercise Request.signal preservation through the same AbortSignal.any logic by inspecting a Request directly.
-      const caller = new AbortController();
-      caller.abort(new Error('caller aborted'));
-      const req = new Request('https://example.invalid', { signal: caller.signal });
-      // Verify bootOpenCode installed abortable fetch by checking customFetch wasn't broken.
-      await customFetch(req, { signal: req.signal });
-      expect(capturedSignal?.aborted).toBe(true);
-      await host.close();
-    }).result;
+    const hostStop = new AbortController();
+    const wrapped = abortableFetch(baseFetch, hostStop.signal);
+
+    // 1. Request.signal already aborted, no init.signal passed.
+    const caller1 = new AbortController();
+    caller1.abort(new Error('caller aborted'));
+    await wrapped(new Request('https://example.invalid', { signal: caller1.signal }));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // 2. Request.signal live, aborts when caller aborts; hostStop remains un-aborted.
+    const caller2 = new AbortController();
+    await wrapped(new Request('https://example.invalid', { signal: caller2.signal }));
+    expect(capturedSignal?.aborted).toBe(false);
+    caller2.abort(new Error('late caller abort'));
+    expect(capturedSignal?.aborted).toBe(true);
+
+    // 3. Request.signal live, aborts when hostStop aborts.
+    const caller3 = new AbortController();
+    await wrapped(new Request('https://example.invalid', { signal: caller3.signal }));
+    expect(capturedSignal?.aborted).toBe(false);
+    hostStop.abort(new Error('host closed'));
+    expect(capturedSignal?.aborted).toBe(true);
   });
 
   it('C1 & AG-5: retry with prompt already in inbox succeeds without conflict, and orphaned user message does not hang', async () => {

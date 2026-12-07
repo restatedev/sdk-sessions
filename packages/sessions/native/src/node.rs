@@ -944,7 +944,13 @@ impl Database {
             // What the commit did not take: it wrote nothing, or it failed.
             let left = vm_store.as_ref().and_then(|store| store.take_with_commit());
             committed?;
-            if let (Some(store), Some(left)) = (&vm_store, left) {
+            if let (Some(store), Some(left)) = (&vm_store, left)
+                && !left.sends.is_empty()
+            {
+                // Deterministic view refusal matches `VmStore::begin` (`GenericFailure` -> `SqlError`).
+                store
+                    .writable()
+                    .map_err(|e| Error::from_reason(e.to_string()))?;
                 store
                     .commit_alone(left)
                     .await

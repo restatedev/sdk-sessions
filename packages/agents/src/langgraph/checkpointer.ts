@@ -185,9 +185,9 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
   async getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
     const db = this.#dbOf(config);
     const { thread_id, checkpoint_ns = '', checkpoint_id } = config.configurable ?? {};
-    if (typeof thread_id !== 'string' || thread_id.length === 0) return undefined;
+    if (thread_id === undefined || thread_id === null || thread_id === '') return undefined;
     if (!(await this.#tablesExist(db))) return undefined;
-    const args: SqlValue[] = [thread_id, checkpoint_ns as string];
+    const args: SqlValue[] = [String(thread_id), checkpoint_ns as string];
     if (checkpoint_id) args.push(checkpoint_id as string);
     const row = await db.get<CheckpointRow>(
       `${SELECT_CHECKPOINT} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,

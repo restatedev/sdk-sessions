@@ -454,29 +454,54 @@ describe('Prior H13, M-SES2 & M-SES4: native VmStore shutdown mapping, multi-sta
     driver.dispose();
   });
 
-  it('M-SES4: write-less tx.send() failure on a view (non-SQL commit_alone error) is NOT misclassified as SqlError', async () => {
-    const vm = startVm();
-    let done = false;
-    const drain = pumpVoidNotifications(vm, () => done);
-    vm.setScheduler(drain);
-    const db = await openOnVm('m-ses4-view', vm, { reader: true });
-    // `commit_alone` checks `self.writable()?` on a reader, failing after write-less `db.commit()` while `isUsable()` stays true.
-    const err = await db
-      .transaction(async (tx) => {
-        tx.commitWith({
-          sends: [{ target: { service: 'S', handler: 'h' }, input: new Uint8Array() }],
-        });
-      })
-      .then(
-        () => undefined,
-        (e: unknown) => e,
-      );
-    done = true;
-    expect(err).toBeInstanceOf(Error);
-    expect((err as Error).name).not.toBe('SqlError');
-    expect((err as Error).message).toMatch(/view writes no state/);
-    await db.close();
-    vm.clearScheduler();
+  it('M-SES4: write-less tx.send() classifies view refusal as SqlError and real VM failure as non-SqlError', async () => {
+    // 1. Deterministic view refusal matches VmStore::begin (`SqlError`).
+    {
+      const vm = startVm();
+      let done = false;
+      vm.setScheduler(pumpVoidNotifications(vm, () => done));
+      const viewDb = await openOnVm('m-ses4-view', vm, { reader: true });
+      const err = await viewDb
+        .transaction(async (tx) => {
+          tx.commitWith({
+            sends: [{ target: { service: 'S', handler: 'h' }, input: new Uint8Array() }],
+          });
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      done = true;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).name).toBe('SqlError');
+      expect((err as Error).message).toMatch(/view writes no state/);
+      await viewDb.close();
+      vm.clearScheduler();
+    }
+
+    // 2. Real VM failure during write-less `commit_alone` on a writable DB stays non-SqlError.
+    {
+      const vm = startVm();
+      let done = false;
+      vm.setScheduler(pumpVoidNotifications(vm, () => done));
+      const db = await openOnVm('m-ses4-vm', vm);
+      const err = await db
+        .transaction(async (tx) => {
+          tx.commitWith({
+            sends: [{ target: { service: 'S', handler: 'h' }, input: new Uint8Array() }],
+            parentSpan: 9999,
+          });
+        })
+        .then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      done = true;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).name).not.toBe('SqlError');
+      await db.close();
+      vm.clearScheduler();
+    }
   });
 
   it('M-SES2: preserves parentSpan across multi-statement auto-commits in queryColumns', async () => {

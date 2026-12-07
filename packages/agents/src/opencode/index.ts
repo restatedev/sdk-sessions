@@ -169,6 +169,7 @@ function turn(host: BootedHost, id: SessionMessage.ID, message: string, options:
           const retry = extractAnswer(yield* host.session.messages({ sessionID: SESSION_ID, order: 'asc' }), id);
           if (retry !== undefined) return retry;
           if (Option.isSome(yield* Queue.poll(done))) continue;
+          if ((yield* host.session.active).has(SESSION_ID)) continue;
           throw new restate.TerminalError('unanswered: no active execution');
         }
         yield* Queue.take(done);
