@@ -139,11 +139,13 @@ export async function bootOpenCode(
   const profile = { storage: alarm as never, models: { fetch: false } };
   const requests = new AbortController();
   const baseFetch = fetch ?? globalThis.fetch;
-  const abortable: typeof globalThis.fetch = (input, init) =>
-    baseFetch(input, {
+  const abortable: typeof globalThis.fetch = (input, init) => {
+    const upstream = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return baseFetch(input, {
       ...init,
-      signal: init?.signal ? AbortSignal.any([init.signal, requests.signal]) : requests.signal,
+      signal: upstream ? AbortSignal.any([upstream, requests.signal]) : requests.signal,
     });
+  };
   let store: SessionStore.Interface | undefined;
   const routes = createEmbeddedRoutes(
     ServerWorkerd.serverOptions({ ...profile, config: { content: JSON.stringify(config) }, fetch: abortable }),

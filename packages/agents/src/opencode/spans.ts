@@ -34,6 +34,7 @@ export class SpanTracker {
   readonly #ctx: restate.SessionContext;
   readonly #signal: AbortSignal | undefined;
   readonly #open = new Map<string, (failure?: string) => void>();
+  #onEmpty: (() => void) | undefined;
   #closed = false;
 
   constructor(ctx: restate.SessionContext, signal?: AbortSignal) {
@@ -52,6 +53,11 @@ export class SpanTracker {
     const settle = this.#open.get(key);
     if (settle === undefined) return;
     this.#open.delete(key);
+    if (this.#open.size === 0) {
+      const wake = this.#onEmpty;
+      this.#onEmpty = undefined;
+      wake?.();
+    }
     if (failure !== undefined && failure.length > DETAIL_LIMIT) {
       settle(`${failure.slice(0, DETAIL_LIMIT)}…`);
       return;
@@ -64,8 +70,8 @@ export class SpanTracker {
     this.#open.clear();
   }
 
-  #stepKey(step: string, sessionID?: string): string | undefined {
-    if (this.#open.has(`step ${step}`)) return `step ${step}`;
+  #stepKey(step: string | undefined, sessionID?: string): string | undefined {
+    if (step !== undefined && this.#open.has(`step ${step}`)) return `step ${step}`;
     if (sessionID !== undefined && this.#open.has(`request ${sessionID}`)) return `request ${sessionID}`;
     return undefined;
   }
@@ -78,8 +84,8 @@ export class SpanTracker {
 
   #onEvent({ type, data }: SpanEvent) {
     const step = data?.assistantMessageID;
-    if (step === undefined) return;
     if (type === 'session.step.started') {
+      if (step === undefined) return;
       if (data?.sessionID !== undefined) {
         const pending = this.#open.get(`request ${data.sessionID}`);
         if (pending !== undefined) {
@@ -99,7 +105,7 @@ export class SpanTracker {
       return;
     }
     if (type === 'session.step.failed' || type === 'session.retry.scheduled') {
-      const reason = isCancelled(this.#signal) ? ABORTED : (data?.error?.message ?? 'failed');
+      const reason = isCancelled(this.#signal) ? ABORTED : data?.error?.message || 'failed';
       this.#finish(key, reason);
     }
   }
@@ -125,6 +131,20 @@ export class SpanTracker {
     const events = stream[Symbol.asyncIterator]();
     const loop = this.#drain(events);
     return async () => {
+      // Allow already-buffered final events (e.g. session.step.ended) to drain before aborting the stream.
+      if (this.#open.size > 0 && !isCancelled(this.#signal) && !this.#ctx.request.attemptCompletedSignal.aborted) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            this.#onEmpty = undefined;
+            resolve();
+          }, 50);
+          timer.unref?.();
+          this.#onEmpty = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
       stop.abort();
       await events.return?.()?.catch(() => {});
       await loop;

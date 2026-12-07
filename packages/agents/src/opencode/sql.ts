@@ -94,18 +94,24 @@ export function sqlClientLayer(db: restate.Database): Layer.Layer<SqlClient.SqlC
 
 /** Walk Effect / SqlError wrappers so deterministic database `TerminalError`s keep their kind. */
 export function unwrapTerminal(error: unknown): restate.TerminalError | undefined {
-  const seen = new Set<unknown>();
+  const seen = new Set<object>();
   const queue: unknown[] = [error];
-  while (queue.length > 0 && seen.size < 32) {
+  const enqueue = (value: unknown) => {
+    if (typeof value === 'object' && value !== null) queue.push(value);
+  };
+  while (queue.length > 0 && seen.size < 256) {
     const at = queue.shift();
-    if (at === undefined || at === null || seen.has(at)) continue;
+    if (typeof at !== 'object' || at === null || seen.has(at)) continue;
     seen.add(at);
     if (at instanceof restate.TerminalError) return at;
-    if (typeof at !== 'object') continue;
-    for (const sym of Object.getOwnPropertySymbols(at)) queue.push((at as Record<symbol, unknown>)[sym]);
+    for (const sym of Object.getOwnPropertySymbols(at)) enqueue((at as Record<symbol, unknown>)[sym]);
     const rec = at as Record<string, unknown>;
-    if (Array.isArray(rec.reasons)) queue.push(...rec.reasons);
-    queue.push(rec.cause, rec.reason, rec.error, rec.defect);
+    if (Array.isArray(rec.reasons)) for (const r of rec.reasons) enqueue(r);
+    if (Array.isArray(rec.errors)) for (const e of rec.errors) enqueue(e);
+    enqueue(rec.cause);
+    enqueue(rec.reason);
+    enqueue(rec.error);
+    enqueue(rec.defect);
   }
   return undefined;
 }

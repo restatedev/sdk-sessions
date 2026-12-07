@@ -17,6 +17,17 @@ import { openStorage } from './storage.ts';
 export { openStorage, SqlDatabase } from './storage.ts';
 
 const ABORTED = 'aborted';
+const DETAIL_LIMIT = 1000;
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined);
+  const aborted = Promise.withResolvers<undefined>();
+  const onAbort = () => aborted.resolve(undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+  return Promise.race([promise.catch(() => undefined), aborted.promise]).finally(() =>
+    signal.removeEventListener('abort', onAbort),
+  );
+}
 
 type TelemetryContext = NonNullable<HarnessOptions['telemetry']>;
 type TelemetrySpan = Parameters<Parameters<TelemetryContext['startSpan']>[1]>[0];
@@ -74,12 +85,23 @@ export function spans(ctx: restate.SessionContext, signal?: AbortSignal): Teleme
             if (status.status === 'error') failure = status.error?.message || status.error?.name || 'error';
           },
         });
-      } finally {
-        if (failure !== undefined && signal?.aborted && signal.reason instanceof restate.CancelledError) {
-          failure = ABORTED;
+      } catch (error) {
+        if (failure === undefined) {
+          failure = error instanceof Error ? error.message || error.name : String(error);
         }
-        if (failure === undefined) done?.resolve();
-        else done?.reject(new Error(failure));
+        throw error;
+      } finally {
+        const cancelled = Boolean(signal?.aborted && signal.reason instanceof restate.CancelledError);
+        if (cancelled) {
+          done?.reject(new Error(ABORTED));
+        } else if (!ctx.request.attemptCompletedSignal.aborted) {
+          if (failure === undefined) {
+            done?.resolve();
+          } else {
+            const bounded = failure.length > DETAIL_LIMIT ? `${failure.slice(0, DETAIL_LIMIT)}…` : failure;
+            done?.reject(new Error(bounded));
+          }
+        }
       }
     },
   };
@@ -144,7 +166,9 @@ async function turn(
     context,
   );
   const reply = items[0]?.model?.findLast((m) => m.role === 'assistant');
-  if (reply === undefined) throw new Error(`pi stored no reply as the answer ${settled.answer}`);
+  if (reply === undefined) {
+    throw new restate.TerminalError(`pi stored no reply as the answer ${settled.answer}`);
+  }
   return contentText(reply.content, '');
 }
 
@@ -158,6 +182,7 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
   const requestId = askOptions?.requestId ?? ctx.request.id;
   const { tools, agent, context = BACKGROUND_CONTEXT, ...open } = options;
   return ctx.stoppable(async (signal) => {
+    if (signal.aborted && !(signal.reason instanceof restate.CancelledError)) throw signal.reason;
     const registry = createRegistry<Tool>();
     if (tools !== undefined) registry.install(defineExtension({ name: 'tools', tools: guardTools(tools, signal) }));
     const harness = await Harness.open(
@@ -169,33 +194,39 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
     const stopped = Promise.withResolvers<never>();
     const onAbort = () => stopped.reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
+    let answer: string;
     try {
       if (signal.aborted) throw signal.reason;
       const running = turn(harness, message, requestId, agent, context);
       running.catch(() => undefined);
-      const answer = await Promise.race([running, stopped.promise]);
-      await harness.close(context);
-      return answer;
+      answer = await Promise.race([running, stopped.promise]);
     } catch (error) {
+      signal.removeEventListener('abort', onAbort);
       if (!signal.aborted) {
         await harness.close(context).catch(() => undefined);
         throw error;
       }
       if (signal.reason instanceof restate.CancelledError) {
-        // Cancellation: store pi's abort so no later invocation resumes the turn.
-        await harness
-          .conversation(ROOT_CONVERSATION_ID, context)
-          .then((root) => root?.abort(context))
-          .catch(() => undefined);
-        await harness.close(context).catch(() => undefined);
+        // Cancellation: store pi's abort so no later invocation resumes the turn, raced against attempt end.
+        await raceWithAbort(
+          (async () => {
+            await harness
+              .conversation(ROOT_CONVERSATION_ID, context)
+              .then((root) => root?.abort(context))
+              .catch(() => undefined);
+            await harness.close(context).catch(() => undefined);
+          })(),
+          ctx.request.attemptCompletedSignal,
+        );
       } else {
         // Attempt ended: store nothing, close without waiting, reject at once.
         void harness.close(context).catch(() => undefined);
       }
       throw signal.reason;
-    } finally {
-      signal.removeEventListener('abort', onAbort);
     }
+    signal.removeEventListener('abort', onAbort);
+    await harness.close(context);
+    return answer;
   });
 }
 

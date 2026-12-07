@@ -22,8 +22,12 @@ class Executor<D extends DatabaseWriter = DatabaseWriter> implements SqliteExecu
   }
 
   async runCounted(sql: string, ...params: SqliteValue[]): Promise<number> {
-    await this.db.execute(sql, params);
-    return (await this.db.get<{ n: number }>('SELECT changes() AS n'))!.n;
+    // Queue both statements synchronously so concurrent callers inside a transaction cannot interleave.
+    const [, row] = await Promise.all([
+      this.db.execute(sql, params),
+      this.db.get<{ n: number }>('SELECT changes() AS n'),
+    ]);
+    return row!.n;
   }
 
   get<T extends object>(sql: string, ...params: SqliteValue[]): Promise<T | undefined> {

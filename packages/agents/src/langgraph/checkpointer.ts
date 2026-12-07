@@ -65,8 +65,8 @@ interface CheckpointRow {
   checkpoint_id: string;
   parent_checkpoint_id: string | null;
   type: string | null;
-  checkpoint: Uint8Array;
-  metadata: Uint8Array;
+  checkpoint: Uint8Array | null;
+  metadata: Uint8Array | null;
 }
 
 /** Zero-copy view so a Node Buffer from SQLite comes back from `loadsTyped('bytes', …)` as a plain `Uint8Array`. */
@@ -154,13 +154,13 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
         await this.serde.loadsTyped(w.type ?? 'json', asBytes(w.value)),
       ]),
     );
-    const checkpoint = (await this.serde.loadsTyped(row.type ?? 'json', row.checkpoint)) as Checkpoint;
+    const checkpoint = (await this.serde.loadsTyped(row.type ?? 'json', asBytes(row.checkpoint))) as Checkpoint;
     if (checkpoint.v < 4 && row.parent_checkpoint_id !== null) {
       const sends = await db.query<{ type: string | null; value: Uint8Array | null }>(
         `SELECT type, value FROM langgraph_writes
-         WHERE thread_id = ? AND checkpoint_id = ? AND channel = '${TASKS}'
+         WHERE thread_id = ? AND checkpoint_ns = ? AND checkpoint_id = ? AND channel = '${TASKS}'
          ORDER BY task_id, idx`,
-        [row.thread_id, row.parent_checkpoint_id],
+        [row.thread_id, row.checkpoint_ns, row.parent_checkpoint_id],
       );
       checkpoint.channel_values ??= {};
       checkpoint.channel_values[TASKS] = await Promise.all(
@@ -174,7 +174,7 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     return {
       config: givenConfig ?? { configurable: { ...base, checkpoint_id: row.checkpoint_id } },
       checkpoint,
-      metadata: (await this.serde.loadsTyped(row.type ?? 'json', row.metadata)) as CheckpointMetadata,
+      metadata: (await this.serde.loadsTyped(row.type ?? 'json', asBytes(row.metadata))) as CheckpointMetadata,
       parentConfig: row.parent_checkpoint_id
         ? { configurable: { ...base, checkpoint_id: row.parent_checkpoint_id } }
         : undefined,
@@ -184,9 +184,10 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
 
   async getTuple(config: RunnableConfig): Promise<CheckpointTuple | undefined> {
     const db = this.#dbOf(config);
-    if (!(await this.#tablesExist(db))) return undefined;
     const { thread_id, checkpoint_ns = '', checkpoint_id } = config.configurable ?? {};
-    const args: SqlValue[] = [thread_id as string, checkpoint_ns as string];
+    if (typeof thread_id !== 'string' || thread_id.length === 0) return undefined;
+    if (!(await this.#tablesExist(db))) return undefined;
+    const args: SqlValue[] = [thread_id, checkpoint_ns as string];
     if (checkpoint_id) args.push(checkpoint_id as string);
     const row = await db.get<CheckpointRow>(
       `${SELECT_CHECKPOINT} WHERE thread_id = ? AND checkpoint_ns = ? ${checkpoint_id ? 'AND checkpoint_id = ?' : 'ORDER BY checkpoint_id DESC LIMIT 1'}`,
@@ -221,12 +222,16 @@ export class SqlCheckpointSaver extends BaseCheckpointSaver {
     for (const [key, value] of Object.entries(filter ?? {})) {
       if (value === undefined) continue;
       where.push('jsonb(CAST(metadata AS TEXT))->? = ?');
-      args.push(`$.${key}`, JSON.stringify(value));
+      args.push(`$.${JSON.stringify(key)}`, JSON.stringify(value));
     }
     let sql = SELECT_CHECKPOINT;
     if (where.length > 0) sql += ` WHERE ${where.join(' AND ')}`;
     sql += ' ORDER BY checkpoint_id DESC';
-    if (limit !== undefined) sql += ` LIMIT ${Number.parseInt(String(limit), 10)}`;
+    if (limit !== undefined) {
+      if (!Number.isInteger(limit) || limit < 0) throw new Error(`Invalid checkpoint list limit: ${String(limit)}`);
+      sql += ' LIMIT ?';
+      args.push(limit);
+    }
     for (const row of await db.query<CheckpointRow>(sql, args)) yield await this.#toTuple(db, row);
   }
 
