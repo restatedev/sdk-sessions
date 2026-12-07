@@ -80,8 +80,42 @@ function refuseWhatTheVmCannotServe(endpoint: Endpoint, sessions: Map<string, un
 /** The request's headers, as the verifier takes them. */
 function headersOf(headers: Readonly<Record<string, string | string[] | undefined>>): VmHeader[] {
   return Object.entries(headers).flatMap(([key, value]) =>
-    value === undefined ? [] : [{ key, value: Array.isArray(value) ? (value[0] ?? '') : value }],
+    value === undefined ? [] : Array.isArray(value) ? value.map((v) => ({ key, value: v })) : [{ key, value }],
   );
+}
+
+function safeWriteHead(
+  response: Http2ServerResponse | ServerResponse,
+  status: number,
+  headers: Record<string, string>,
+): void {
+  if (response.destroyed || response.writableEnded || response.headersSent) return;
+  try {
+    (response as Http2ServerResponse).writeHead(status, headers);
+  } catch {}
+}
+
+function safeWrite(response: Http2ServerResponse, chunk: Uint8Array): void {
+  if (response.destroyed || response.writableEnded) return;
+  try {
+    response.write(chunk);
+  } catch {}
+}
+
+function safeEnd(response: Http2ServerResponse | ServerResponse, body?: string): void {
+  if (response.destroyed || response.writableEnded) return;
+  try {
+    if (body === undefined) response.end();
+    else response.end(body);
+  } catch {}
+}
+
+function ignoreStreamErrors(
+  request: Http2ServerRequest | IncomingMessage,
+  response: Http2ServerResponse | ServerResponse,
+): void {
+  request.on?.('error', () => {});
+  response.on?.('error', () => {});
 }
 
 /** The SDK's manifest, as far as this module reads and changes it. */
@@ -140,8 +174,8 @@ function discover(
   response: Http2ServerResponse | ServerResponse,
 ): void {
   const fail = (status: number, message: string) => {
-    (response as Http2ServerResponse).writeHead(status, { 'content-type': 'text/plain' });
-    response.end(message);
+    safeWriteHead(response, status, { 'content-type': 'text/plain' });
+    safeEnd(response, message);
   };
   const accepted = Array.isArray(accept) ? accept.join(',') : (accept ?? '');
   if (!accepted.includes(MANIFEST_V6)) {
@@ -159,11 +193,11 @@ function discover(
     fail(500, (error as Error).message);
     return;
   }
-  (response as Http2ServerResponse).writeHead(200, {
+  safeWriteHead(response, 200, {
     'content-type': MANIFEST_V6,
     'x-restate-server': 'restate-sdk-typescript (@restatedev/sessions)',
   });
-  response.end(JSON.stringify(manifest));
+  safeEnd(response, JSON.stringify(manifest));
 }
 
 /** Whether the process is going away (a SIGTERM): new attempts are refused. */
@@ -197,8 +231,8 @@ function onSigterm(): void {
 
 /** What the SDK answers a request whose signature does not verify: nothing runs. */
 function unauthorized(response: Http2ServerResponse | ServerResponse): void {
-  (response as Http2ServerResponse).writeHead(401, { 'content-type': 'text/plain' });
-  response.end('Unauthorized');
+  safeWriteHead(response, 401, { 'content-type': 'text/plain' });
+  safeEnd(response, 'Unauthorized');
 }
 
 /** One invocation over HTTP/2, as {@link Stream}. */
@@ -206,9 +240,9 @@ function streamOf(request: Http2ServerRequest, response: Http2ServerResponse): S
   return {
     headers: request.headers,
     body: request,
-    writeHead: (status, headers) => void response.writeHead(status, headers),
-    write: (chunk) => void response.write(chunk),
-    close: () => void response.end(),
+    writeHead: (status, headers) => safeWriteHead(response, status, headers),
+    write: (chunk) => safeWrite(response, chunk),
+    close: () => safeEnd(response),
   };
 }
 
@@ -281,6 +315,7 @@ function routing(
     }
     const route = routeOf(request.url ?? '');
     if (route.kind === 'discover') {
+      ignoreStreamErrors(request, response);
       if (unsigned(route.path, request) !== null) return refuse(route.path, response);
       discover(endpoint, bidirectional(request) ? 'BIDI_STREAM' : 'REQUEST_RESPONSE', request.headers.accept, response);
       return;
@@ -290,13 +325,14 @@ function routing(
       sdk(request as never, response as never);
       return;
     }
+    ignoreStreamErrors(request, response);
     if (unsigned(route.path, request) !== null) return refuse(route.path, response);
     if (draining) {
       // Going away: before any VM or user code runs. Restate counts a retry
       // and backs off, and the next attempt reaches the process that replaces
       // this one. The body is not drained: it stays open on this protocol.
-      (response as Http2ServerResponse).writeHead(503, {});
-      response.end();
+      safeWriteHead(response, 503, {});
+      safeEnd(response);
       return;
     }
     serveSession(
@@ -312,8 +348,8 @@ function routing(
         'error',
         `${route.service}/${route.handler}: could not be served: ${error instanceof Error ? error.message : String(error)}`,
       );
-      if (!response.headersSent) (response as Http2ServerResponse).writeHead(500, { 'content-type': 'text/plain' });
-      response.end('@restatedev/sessions: the invocation could not be served');
+      safeWriteHead(response, 500, { 'content-type': 'text/plain' });
+      safeEnd(response, '@restatedev/sessions: the invocation could not be served');
     });
   };
 }
@@ -361,10 +397,16 @@ export function patchEndpoint(): void {
   // `http2Handler`, so wrapping it is building the server here.
   prototype.listen = function (this: Endpoint, port?: number): Promise<number> {
     const chosen = port ?? Number(process.env.PORT ?? 9080);
+    const log = logOf(this.builder.loggerTransport);
     const server = http2.createServer(this.http2Handler() as never);
     return new Promise<number>((resolve, reject) => {
-      server.once('error', reject);
+      const onStartupError = (error: Error) => reject(error);
+      server.once('error', onStartupError);
       server.listen(chosen, () => {
+        server.off('error', onStartupError);
+        server.on('error', (error: unknown) => {
+          log('warn', `HTTP/2 server error: ${error instanceof Error ? error.message : String(error)}`);
+        });
         const address = server.address();
         if (address === null || typeof address === 'string') reject(new TypeError('listen binds to a port'));
         else resolve(address.port);

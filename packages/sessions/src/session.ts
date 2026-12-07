@@ -213,12 +213,22 @@ interface PendingSend {
 
 function pendingSend(send: restate.GenericSend<unknown>): PendingSend {
   const { service, method, key, parameter, inputSerde, delay, idempotencyKey, headers } = send;
+  let delayMs: number | undefined;
+  if (delay !== undefined) {
+    const ms = millisOrDurationToMillis(delay);
+    if (!Number.isFinite(ms) || ms < 0) {
+      throw new TerminalError(`send delay must be a non-negative finite duration, not ${String(ms)}`, {
+        errorCode: 400,
+      });
+    }
+    delayMs = Math.round(ms);
+  }
   return {
     service,
     handler: method,
     ...(key !== undefined ? { key } : {}),
     parameter: (inputSerde ?? serde.binary).serialize(parameter),
-    ...(delay !== undefined ? { delay: millisOrDurationToMillis(delay) } : {}),
+    ...(delayMs !== undefined ? { delay: delayMs } : {}),
     ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     ...(headers !== undefined ? { headers } : {}),
   };

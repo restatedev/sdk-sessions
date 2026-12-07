@@ -231,7 +231,7 @@ export const explicitRecoveryProtocolRange = (): { minVersion: number; maxVersio
  * `error` is not such a refusal.
  */
 export function refusedStatus(error: unknown): number | undefined {
-  const message = (error as { message?: unknown }).message;
+  const message = (error as { message?: unknown } | undefined)?.message;
   if (typeof message !== 'string') return undefined;
   const match = /^VM_REFUSED (\d+):/.exec(message);
   return match === null ? undefined : Number(match[1]);

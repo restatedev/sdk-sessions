@@ -270,8 +270,14 @@ impl VmInner {
         if self.asked_to_tick {
             return None;
         }
+        let scheduler = self.scheduler.clone()?;
         self.asked_to_tick = true;
-        self.scheduler.clone()
+        Some(scheduler)
+    }
+
+    /// Return the ended error if the attempt is already over.
+    pub(crate) fn ended_error(&self) -> Option<Error> {
+        self.ended.clone()
     }
 }
 
@@ -468,6 +474,9 @@ impl Vm {
         act: impl FnOnce(&mut CoreExplicitRecoveryVM) -> std::result::Result<NotificationHandle, Error>,
     ) -> std::result::Result<Waited, Error> {
         Self::act(inner, |vm| {
+            if let Some(error) = vm.ended_error() {
+                return Err(error);
+            }
             act(&mut vm.vm).map(|handle| vm.wait_in_rust(handle))
         })
     }
@@ -967,18 +976,32 @@ impl Vm {
 
     #[napi]
     pub fn end_success(&self, buffer: Uint8Array) -> Result<()> {
-        self.lock()
-            .vm
+        let mut vm = self.lock();
+        vm.vm
             .end(NonEmptyValue::Success(Bytes::copy_from_slice(&buffer)))
-            .map_err(vm_error)
+            .map_err(vm_error)?;
+        vm.ended.get_or_insert_with(|| {
+            Error::new(
+                restate_sdk_shared_core::error::codes::INTERNAL,
+                ATTEMPT_OVER.to_owned(),
+            )
+        });
+        Ok(())
     }
 
     #[napi]
     pub fn end_failure(&self, failure: VmFailure) -> Result<()> {
-        self.lock()
-            .vm
+        let mut vm = self.lock();
+        vm.vm
             .end(NonEmptyValue::Failure(failure.into()))
-            .map_err(vm_error)
+            .map_err(vm_error)?;
+        vm.ended.get_or_insert_with(|| {
+            Error::new(
+                restate_sdk_shared_core::error::codes::INTERNAL,
+                ATTEMPT_OVER.to_owned(),
+            )
+        });
+        Ok(())
     }
 
     /// Fails the attempt, for example with a retryable error of the handler.

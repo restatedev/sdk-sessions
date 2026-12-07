@@ -26,7 +26,7 @@
 //! one that waits for the store goes on in the runtime as one task that
 //! settles the promise it returns. The caller `await`s either.
 use crate::call::answer;
-use crate::vm::{Vm, VmInner, VmTarget, Waited, invoke_at, span_of};
+use crate::vm::{ATTEMPT_OVER, Vm, VmInner, VmTarget, Waited, invoke_at, span_of};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use napi::bindgen_prelude::*;
@@ -258,6 +258,19 @@ struct GroupSend {
 struct WithCommit {
     sends: Vec<GroupSend>,
     parent_span: Option<SpanId>,
+    /// Keep `parent_span` across multiple auto-commits in a multi-statement `query_columns`.
+    keep_span: bool,
+}
+
+/// Clears `VmStore::with_commit` when dropped, even if the enclosing future is cancelled or panics.
+struct CommitGuard(Option<Arc<VmStore>>);
+
+impl Drop for CommitGuard {
+    fn drop(&mut self) {
+        if let Some(store) = &self.0 {
+            store.take_with_commit();
+        }
+    }
 }
 
 impl WithCommit {
@@ -300,6 +313,9 @@ struct VmStore {
 
 /// An error of the VM as the store's.
 fn vm_io(error: restate_sdk_shared_core::Error) -> io::Error {
+    if error.is_suspended_error() {
+        return io_error(ATTEMPT_OVER);
+    }
     if error.is_invalid_input() {
         // A send of the commit that Restate would refuse (an empty idempotency
         // key, say): the text `src/database.ts` gives the handler as a
@@ -362,7 +378,13 @@ impl VmStore {
         >,
     ) -> io::Result<()> {
         self.writable()?;
-        Vm::act(&self.vm, |vm| act(&mut vm.vm)).map_err(vm_io)?;
+        Vm::act(&self.vm, |vm| {
+            if let Some(error) = vm.ended_error() {
+                return Err(error);
+            }
+            act(&mut vm.vm)
+        })
+        .map_err(vm_io)?;
         self.issued.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -373,6 +395,27 @@ impl VmStore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
+    }
+
+    /// Take what the next commit commits with. When `keep_span` is set (multi-statement
+    /// `query_columns`), `parent_span` is preserved for subsequent statements until dropped.
+    fn take_for_commit(&self) -> Option<WithCommit> {
+        let mut slot = self
+            .with_commit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let with = slot.as_mut()?;
+        if with.keep_span {
+            let sends = std::mem::take(&mut with.sends);
+            let parent_span = with.parent_span;
+            Some(WithCommit {
+                sends,
+                parent_span,
+                keep_span: false,
+            })
+        } else {
+            slot.take()
+        }
     }
 
     /// The commit's synchronous section (see [`VmStore`]): its count, and the
@@ -388,8 +431,11 @@ impl VmStore {
         let puts: Vec<_> = puts.into_iter().map(|(k, v)| (self.key(&k), v)).collect();
         let deletes: Vec<_> = deletes.iter().map(|k| self.key(k)).collect();
         let head_key = self.key(head_key);
-        let with = self.take_with_commit().unwrap_or_default();
+        let with = self.take_for_commit().unwrap_or_default();
         let waited = Vm::act(&self.vm, |vm| {
+            if let Some(error) = vm.ended_error() {
+                return Err(error);
+            }
             // On an error the attempt failed: the VM wrote why, and holds no group.
             begin_commit(
                 &mut vm.vm,
@@ -421,6 +467,9 @@ impl VmStore {
         }
         self.writable()?;
         let waited = Vm::act(&self.vm, |vm| {
+            if let Some(error) = vm.ended_error() {
+                return Err(error);
+            }
             vm.vm.atomic_group_start()?;
             close_group(vm, with)
         })
@@ -459,8 +508,8 @@ fn close_group(
 async fn received(waited: Waited) -> io::Result<VmValue> {
     match waited.await {
         Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => Err(io_error(error)),
-        Err(_) => Err(io_error("the attempt ended")),
+        Ok(Err(error)) => Err(vm_io(error)),
+        Err(_) => Err(io_error(ATTEMPT_OVER)),
     }
 }
 
@@ -583,7 +632,11 @@ impl VmCommit {
                 }
             })
             .collect();
-        Ok(WithCommit { sends, parent_span })
+        Ok(WithCommit {
+            sends,
+            parent_span,
+            keep_span: false,
+        })
     }
 }
 
@@ -805,6 +858,7 @@ impl Database {
         let db = self.0.clone();
         let parent_span = parent_span.map(span_of).transpose()?;
         let vm_store = self.1.clone().filter(|_| parent_span.is_some());
+        let guard = CommitGuard(vm_store.clone());
         if let Some(store) = &vm_store {
             *store
                 .with_commit
@@ -812,15 +866,12 @@ impl Database {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(WithCommit {
                 sends: Vec::new(),
                 parent_span,
+                keep_span: true,
             });
         }
         answer(env, async move {
-            let rows = rows_of(&db, &sql, params).await;
-            // What the SQL did not take: it committed nothing (a read), or failed.
-            if let Some(store) = &vm_store {
-                store.take_with_commit();
-            }
-            rows
+            let _guard = guard;
+            rows_of(&db, &sql, params).await
         })
     }
 
@@ -880,6 +931,7 @@ impl Database {
         let with_commit = with_commit.map(VmCommit::made).transpose()?;
         let db = self.0.clone();
         let vm_store = self.1.clone();
+        let guard = CommitGuard(vm_store.clone());
         if let Some(store) = &vm_store {
             *store
                 .with_commit
@@ -887,6 +939,7 @@ impl Database {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = with_commit;
         }
         answer(env, async move {
+            let _guard = guard;
             let committed = db.commit(records).await.map_err(error);
             // What the commit did not take: it wrote nothing, or it failed.
             let left = vm_store.as_ref().and_then(|store| store.take_with_commit());
@@ -895,7 +948,7 @@ impl Database {
                 store
                     .commit_alone(left)
                     .await
-                    .map_err(|e| Error::from_reason(e.to_string()))?;
+                    .map_err(|e| Error::new(Status::Unknown, e.to_string()))?;
             }
             Ok(())
         })

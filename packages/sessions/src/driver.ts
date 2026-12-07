@@ -190,7 +190,7 @@ export class AttemptDriver {
   /** The heartbeat interval, read once as the attempt starts (see {@link heartbeatMs}). */
   private readonly interval: number;
   /** Any write restarts Restate's inactivity timer. */
-  private wroteAt = Date.now();
+  private wroteAt = performance.now();
   private readonly aborter = new AbortController();
   /** The request's `attemptCompletedSignal`: aborts with what ended the attempt. */
   readonly completed: AbortSignal = this.aborter.signal;
@@ -260,7 +260,7 @@ export class AttemptDriver {
     const output = this.vm.takeOutput();
     if (output.length > 0) {
       this.write(output);
-      this.wroteAt = Date.now();
+      this.wroteAt = performance.now();
     }
     if (this.vm.shouldCloseOutput()) this.closable();
   }
@@ -361,6 +361,17 @@ export class AttemptDriver {
     // its listeners make is not failed by an owed cancellation.
     this.stop.end(reason);
     this.aborter.abort(reason);
+  }
+
+  /** Unconditionally release native/timer resources held by this driver. */
+  dispose(): void {
+    if (this.ended === undefined) {
+      this.end(new AttemptShutDown());
+    } else {
+      this.stopHeartbeats();
+      this.vm.endStateWaits();
+      this.vm.clearScheduler();
+    }
   }
 
   get over(): Error | undefined {
@@ -644,6 +655,15 @@ export class AttemptDriver {
    * payload, no bytes if it carries nothing, or a TerminalError if a failure.
    */
   signalRead(name: string, index: number): Promise<Uint8Array> {
+    if (!Number.isInteger(index) || index < 0 || index > 0xffff_ffff) {
+      return quiet(
+        Promise.reject(
+          new InvalidInput(`signal index must be an integer between 0 and 4294967295, not ${String(index)}`, {
+            errorCode: 400,
+          }),
+        ),
+      );
+    }
     return quiet(
       this.issue((vm) => vm.signalRead(name, index, this.optionsOf(`${name}#${index}`))).then(
         (value) => (value as Uint8Array | undefined) ?? new Uint8Array(),
@@ -695,7 +715,7 @@ export class AttemptDriver {
     } catch (error) {
       this.tell((vm) =>
         vm.spanEnd(span, null, {
-          code: carried((error as { code?: unknown }).code),
+          code: carried(error !== null && error !== undefined ? (error as { code?: unknown }).code : undefined),
           message: error instanceof Error ? error.message : String(error),
           metadata: [],
         }),
@@ -711,7 +731,7 @@ export class AttemptDriver {
   /** The first scope opened: beat now if silent for a full interval, and arm the timer. */
   private startHeartbeats(): void {
     if (this.ended !== undefined) return;
-    if (Date.now() - this.wroteAt >= this.interval) this.heartbeat();
+    if (performance.now() - this.wroteAt >= this.interval) this.heartbeat();
     if (this.heartbeats === undefined && this.ended === undefined) this.arm(this.interval);
   }
 
@@ -719,7 +739,7 @@ export class AttemptDriver {
   private beat(): void {
     this.heartbeats = undefined;
     if (this.ended !== undefined || this.stop.alive === 0) return;
-    const silent = Date.now() - this.wroteAt;
+    const silent = performance.now() - this.wroteAt;
     if (silent < this.interval) {
       this.arm(this.interval - silent);
       return;
@@ -802,7 +822,10 @@ export class AttemptDriver {
       vm.endFailure({
         code: carried((error as { code?: unknown }).code),
         message: error.message,
-        metadata: Object.entries(error.metadata ?? {}).map(([key, value]) => ({ key, value })),
+        metadata: Object.entries(error.metadata ?? {}).map(([key, value]) => ({
+          key,
+          value: String(value as unknown),
+        })),
       }),
     );
   }
@@ -820,8 +843,13 @@ export class AttemptDriver {
     this.finished = true;
     try {
       act(this.vm);
-    } catch {
-      // The attempt ended meanwhile; the VM wrote why.
+    } catch (error) {
+      if (isShutDown(error) || this.vm.state() === 'closed') {
+        // The attempt ended meanwhile; the VM wrote why.
+      } else {
+        this.finished = false;
+        throw error;
+      }
     }
     this.schedule();
   }

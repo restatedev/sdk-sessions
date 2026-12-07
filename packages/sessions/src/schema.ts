@@ -83,9 +83,15 @@ export async function apply(db: Connection, schemas: readonly Schema[], { reader
     await tx.execute('PRAGMA query_only = 0');
     try {
       await applyIn(tx, schemas);
-    } finally {
-      await tx.execute('PRAGMA query_only = 1');
+    } catch (error) {
+      if (db.isUsable()) {
+        try {
+          await tx.execute('PRAGMA query_only = 1');
+        } catch {}
+      }
+      throw error;
     }
+    if (db.isUsable()) await tx.execute('PRAGMA query_only = 1');
   });
 }
 

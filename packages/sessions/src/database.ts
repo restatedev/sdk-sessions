@@ -409,6 +409,9 @@ abstract class Sql implements DatabaseWriter {
     // is read so: any other call's is SQL's, which a trigger can make read so.
     const refused = sends ? invalidInput(error) : undefined;
     if (refused !== undefined) return new InvalidInput(refused.message, { errorCode: refused.code });
+    // A write-less commit's `commit_alone` failed on the VM while the SQL session stayed usable:
+    // not an SQL error, so Restate retries it.
+    if (sends && (error as { code?: unknown }).code === VM_FAILURE) return error;
     const failed = this.boundary.failed;
     if (failed !== undefined && !this.native.isUsable()) return failed.error;
     // `InvalidArg`: the addon's refusal of a call that may have ended the
@@ -420,6 +423,9 @@ abstract class Sql implements DatabaseWriter {
 
 /** The code of the addon's errors that a retry would repeat (its `Refused`, and arguments it cannot convert). */
 const REFUSED = 'InvalidArg';
+
+/** The code of a non-SQL VM error from `commit_alone` (write-less transaction sends). */
+const VM_FAILURE = 'Unknown';
 
 /** `AttemptShutDown` for a call that failed because the attempt ended; else `undefined`. */
 function stateWaitFailure(error: unknown): unknown {

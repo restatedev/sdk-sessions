@@ -37,7 +37,7 @@ export interface Stream {
 /** `headers` as the VM takes them. */
 function vmHeaders(headers: Readonly<Record<string, string | string[] | undefined>>): VmHeader[] {
   return Object.entries(headers).flatMap(([key, value]) =>
-    value === undefined ? [] : [{ key, value: Array.isArray(value) ? (value[0] ?? '') : value }],
+    value === undefined ? [] : Array.isArray(value) ? value.map((v) => ({ key, value: v })) : [{ key, value }],
   );
 }
 
@@ -60,8 +60,12 @@ const live = new Map<AttemptDriver, () => void>();
 export function goAway(): number {
   const attempts = [...live];
   for (const [driver, close] of attempts) {
-    driver.goAway();
-    close();
+    try {
+      driver.goAway();
+    } catch {}
+    try {
+      close();
+    } catch {}
   }
   return attempts.length;
 }
@@ -127,7 +131,9 @@ export async function serveSession(
     if (closed) return;
     closed = true;
     live.delete(driver);
-    stream.close();
+    try {
+      stream.close();
+    } catch {}
     whenClosed.resolve();
   };
   live.set(driver, close);
@@ -195,7 +201,7 @@ export async function serveSession(
     // A cancellation that arrived while the handler ran is still cancelling
     // its calls: they go out before the attempt ends, or not at all.
     await driver.cancellingCalls;
-    driver.endSuccess(output!);
+    driver.endSuccess(output === undefined ? entry.outputSerde.serialize(undefined) : output);
   } catch (error) {
     await driver.cancellingCalls;
     endWith(driver, error, entry.asTerminalError, (message) => log('warn', message, invocation));
@@ -208,15 +214,18 @@ export async function serveSession(
       const timeout = setTimeout(close, CLOSE_TIMEOUT_MS);
       timeout.unref?.();
       await Promise.race([pump, whenClosed.promise]);
-      // The end of the input reached the VM: the tick that follows closes.
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      driver.scheduleTick();
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!closed) {
+        // The end of the input reached the VM: the tick that follows closes.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        driver.scheduleTick();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
       // Restate closed the request, and the VM has no last message to write:
       // it was shut down before it started, say. Nothing more will come.
       if (!closed && driver.over !== undefined) close();
       clearTimeout(timeout);
     }
+    driver.dispose();
     close();
   }
 }
@@ -276,15 +285,35 @@ function endWith(
   // The attempt ended before the function did (a suspension, say): whatever it threw writes nothing, and nothing
   // retries it, so it is no failure to report.
   if (driver.over !== undefined) return;
-  const mapped = error instanceof restate.TerminalError ? error : asTerminalError?.(error) || error;
+  let mapped: unknown;
+  if (error instanceof restate.TerminalError) {
+    mapped = error;
+  } else {
+    try {
+      mapped = asTerminalError?.(error) || error;
+    } catch (mapperError) {
+      mapped = mapperError;
+    }
+  }
   if (mapped instanceof restate.TerminalError) {
     driver.endFailure(mapped);
     return;
   }
-  const { retryAfter } = mapped as { retryAfter?: number | Duration };
+  const retryAfter =
+    mapped !== null && typeof mapped === 'object'
+      ? (mapped as { retryAfter?: number | Duration }).retryAfter
+      : undefined;
   const thrown = mapped instanceof Error ? mapped : new Error(String(mapped));
   // The VM takes a whole number of milliseconds.
-  const delay = retryAfter === undefined ? undefined : Math.round(millisOrDurationToMillis(retryAfter));
+  let delay: number | undefined;
+  if (retryAfter !== undefined) {
+    try {
+      const ms = millisOrDurationToMillis(retryAfter);
+      if (Number.isFinite(ms)) delay = Math.max(0, Math.round(ms));
+    } catch {
+      // Invalid retryAfter: let Restate use its default retry schedule.
+    }
+  }
   retried(
     `the handler failed, and Restate retries it${delay === undefined ? '' : ` in ${delay} ms`}: ${thrown.name}: ${thrown.message}`,
   );
@@ -316,17 +345,28 @@ function hostOf(driver: AttemptDriver, request: SessionRequest, vm: Vm): Attempt
       );
       return Object.assign(answered, { invocationId });
     },
-    send: (send) =>
+    send: (send) => {
+      let delay: number | undefined;
+      if (send.delay !== undefined) {
+        const ms = millisOrDurationToMillis(send.delay);
+        if (!Number.isFinite(ms) || ms < 0) {
+          throw new restate.TerminalError(`send delay must be a non-negative finite duration, not ${String(ms)}`, {
+            errorCode: 400,
+          });
+        }
+        delay = Math.round(ms);
+      }
       driver.send({
         service: send.service,
         handler: send.method,
         key: send.key,
         input: (send.inputSerde ?? restate.serde.json).serialize(send.parameter),
         // The VM takes milliseconds.
-        delay: send.delay === undefined ? undefined : millisOrDurationToMillis(send.delay),
+        delay,
         idempotencyKey: send.idempotencyKey,
         headers: Object.entries(send.headers ?? {}).map(([key, value]) => ({ key, value })),
-      }),
+      });
+    },
     cancel: (invocationId) => driver.cancel(invocationId),
   };
 }
