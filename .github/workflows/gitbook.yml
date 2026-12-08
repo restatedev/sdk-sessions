@@ -1,0 +1,62 @@
+name: GitBook
+
+on:
+  pull_request:
+    paths:
+      - 'docs/gitbook/**'
+      - '.tools/gitbook/**'
+      - '.gitbook.yaml'
+      - '.github/workflows/gitbook.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/gitbook/**'
+      - '.tools/gitbook/**'
+      - '.gitbook.yaml'
+      - '.github/workflows/gitbook.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitbook-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The guide validates its source links against an earlier commit.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .tools/gitbook/package-lock.json
+      - run: python3 docs/gitbook/checks/check_book.py
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: .tools/gitbook
+      - run: npm run build
+        working-directory: .tools/gitbook
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: .tools/gitbook/dist
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
