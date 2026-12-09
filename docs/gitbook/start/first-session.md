@@ -49,15 +49,14 @@ node notes.ts
 
 > **Native binary platforms:** `@restatedev/sessions` bundles prebuilt native Rust addons for macOS `arm64`, Linux `x64` (`glibc >= 2.35`), and Linux `arm64` (`glibc >= 2.35`). On other platforms, build from source using the instructions in [Version and sources](../reference/sources.md#use-the-pinned-source).
 
-## 3. Start Restate with explicit recovery enabled
+## 3. Start Restate with explicit recovery
 
-In a second terminal, start the protocol-enabled Restate server image:
+In a second terminal, start the Restate server image that serves explicit recovery:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 \
   --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 ```
 
 - Port `8080` is Restate's **ingress** (where your application clients send requests).

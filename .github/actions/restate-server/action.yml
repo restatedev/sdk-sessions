@@ -1,22 +1,20 @@
 # The Restate runtime the tests run against: the one that serves the explicit
-# recovery protocol, which no release has yet. It is the image of the
-# runtime's `session-objects-protocol` branch, taken at one build by its
-# digest, so that a run tests the same runtime whenever it runs; moving to a
-# newer build is a change of the digest below.
+# recovery protocol, which no release has yet: the image
+# ghcr.io/restatedev/restate:1.8.2-sessions, at whatever build the tag names
+# when the run pulls it.
 #
 # Leaves the image pulled, RESTATE_IMAGE naming it (the vitest e2e tests start
 # it: packages/e2e/test/global-setup.ts) and RESTATE_SERVER naming its binary
-# (the script suites start it with the protocol's flag on:
-# packages/e2e/restate-server.ts). The binary needs glibc 2.39 or later:
-# Ubuntu 24.04's.
+# (the script suites start it: packages/e2e/restate-server.ts). The binary
+# needs glibc 2.39 or later: Ubuntu 24.04's.
 name: Restate server
-description: Pulls the pinned Restate image with the explicit recovery protocol, and sets RESTATE_IMAGE and RESTATE_SERVER
+description: Pulls the Restate image with the explicit recovery protocol, and sets RESTATE_IMAGE and RESTATE_SERVER
 runs:
   using: composite
   steps:
     - shell: bash
       env:
-        IMAGE: ghcr.io/restatedev/restate:session-objects-protocol@sha256:279f88befc87216e4fd21d870b8cf90267ca04e630610ca9a9a0c94f32a6f59e
+        IMAGE: ghcr.io/restatedev/restate:1.8.2-sessions
       run: |
         docker pull "$IMAGE"
         id=$(docker create "$IMAGE")

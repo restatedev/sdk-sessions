@@ -24,9 +24,9 @@ declare module 'vitest' {
   }
 }
 
-// The runtime's `session-objects-protocol` branch, which the runtime's "Build Docker image"
-// workflow publishes: no released server has the explicit recovery protocol yet.
-const IMAGE = process.env.RESTATE_IMAGE ?? 'ghcr.io/restatedev/restate:session-objects-protocol';
+// The runtime's session objects image, which its "Build Docker image" workflow builds from
+// its `1.8.2-sessions` branch: no released server has the explicit recovery protocol yet.
+const IMAGE = process.env.RESTATE_IMAGE ?? 'ghcr.io/restatedev/restate:1.8.2-sessions';
 const INACTIVITY_MS = 3000;
 
 /** base58, as a `publickeyv1_` key is encoded: a leading zero byte is a `1`. */
@@ -77,7 +77,6 @@ export default async function setup(project: TestProject): Promise<(() => Promis
 
   const container = await new GenericContainer(IMAGE)
     .withEnvironment({
-      RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL: 'true',
       // Under rootless Podman the node otherwise advertises a link-local
       // address it cannot reach itself on, and never provisions.
       RESTATE_ADVERTISED_ADDRESS: 'http://127.0.0.1:5122/',

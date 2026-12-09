@@ -1,16 +1,15 @@
 # End-to-end tests
 
 The tests against a real Restate server. The script suites start the binary
-`RESTATE_SERVER` names ([`restate-server.ts`](restate-server.ts)), with
-`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: it must have
-the explicit recovery protocol, so take the `restate-server` of the image
+`RESTATE_SERVER` names ([`restate-server.ts`](restate-server.ts)): it must
+have the explicit recovery protocol, so take the `restate-server` of the image
 below, as CI does. It is a Linux binary (x64 or
 arm64, glibc 2.39 or later), so the script suites run on Linux only; on
 macOS, run them in a Linux container, or run the tests of [`test/`](test)
 (`pnpm --filter e2e test:e2e`), which start the image itself:
 
 ```sh
-id=$(docker create ghcr.io/restatedev/restate:session-objects-protocol)
+id=$(docker create ghcr.io/restatedev/restate:1.8.2-sessions)
 docker cp "$id:/usr/local/bin/restate-server" ./restate-server && docker rm "$id"
 RESTATE_SERVER=$PWD/restate-server pnpm --filter e2e concurrency
 ```
@@ -29,9 +28,9 @@ are in its `test/` directory (`pnpm test` at the root runs them all).
   LangGraph turn, a pi tool that waits for a person's decision, the README's orders example run as a
   process of its own (a failed attempt, then one killed with its process), and the endpoint (discovery, a
   path prefix, 415, request signatures). The image is
-  `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:session-objects-protocol`
+  `RESTATE_IMAGE`, by default `ghcr.io/restatedev/restate:1.8.2-sessions`
   (pulled if missing), which the runtime's "Build Docker image" workflow
-  builds from its `session-objects-protocol` branch; for a local build, run
+  builds from its `1.8.2-sessions` branch; for a local build, run
   `just docker-local-fedora` in the runtime's repository and point
   `RESTATE_IMAGE` at it. Without Docker (or Podman's socket) or the image,
   the run fails under CI (`CI` set), since a run whose every test is skipped

@@ -31,14 +31,12 @@ Restate where the lesson is:
 ```sh
 node src/01_object.ts                                                           # the lesson, on port 9080
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tell Restate where it is
 curl localhost:8080/wallet/alice/hello
 ```
 
-Restate runs from the image of the runtime's `session-objects-protocol`
-branch, with the explicit recovery protocol's flag on
+Restate runs from the runtime's session objects image
 ([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/getting-started.md#run-it)).
 It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 

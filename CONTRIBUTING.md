@@ -23,11 +23,10 @@ what each test covers, and what is left.
 
 ## Tests against a real Restate server
 
-The `e2e` scripts that need a Restate server start one themselves: the binary in `RESTATE_SERVER`, with the explicit
-recovery protocol's flag on. Take the `restate-server` of `ghcr.io/restatedev/restate:session-objects-protocol`; a
-script started without `RESTATE_SERVER` says how ([`restate-server.ts`](packages/e2e/restate-server.ts)). CI takes that
-image at one build, by the digest in [`.github/actions/restate-server`](.github/actions/restate-server/action.yml), so
-the tag you pull may be a newer build than the one CI tests: to reproduce a CI run, use that digest. That
+The `e2e` scripts that need a Restate server start one themselves: the binary in `RESTATE_SERVER`, which must serve the
+explicit recovery protocol. Take the `restate-server` of `ghcr.io/restatedev/restate:1.8.2-sessions`; a
+script started without `RESTATE_SERVER` says how ([`restate-server.ts`](packages/e2e/restate-server.ts)). CI takes the
+same tag ([`.github/actions/restate-server`](.github/actions/restate-server/action.yml)). That
 binary is built for Linux (x64 or arm64, glibc 2.39 or later), so these scripts run on Linux only; on macOS, run them
 in a Linux container, or run `pnpm --filter e2e test:e2e`, which runs the vitest tests of `packages/e2e/test` against
 that image, through testcontainers. `leak` and `packaging` need no server.

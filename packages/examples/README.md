@@ -36,14 +36,13 @@ model request.
 
 ## Run an example
 
-Restate runs from its image, with the explicit recovery protocol's flag on
+Restate runs from its session objects image
 ([getting started](../../docs/getting-started.md#run-it)):
 
 ```sh
 node basic/notes.ts                                                           # the example, on port 9080
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080 # tell Restate where it is
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 curl localhost:8080/notes/alice/list

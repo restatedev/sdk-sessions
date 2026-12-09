@@ -7,10 +7,8 @@ handles whose results come back as notifications. shared-core implements it as
 `CoreExplicitRecoveryVM` ([sdk-shared-core#125]). This page describes how
 @restatedev/sessions runs an attempt on it, and the decisions behind that.
 
-The protocol needs a Restate that serves it, with the experimental flag on
-(`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`): no release
-does yet, and the image `ghcr.io/restatedev/restate:session-objects-protocol`
-does.
+The protocol needs a Restate that serves it: no release does yet, and the
+image `ghcr.io/restatedev/restate:1.8.2-sessions` does.
 
 [sdk-shared-core#125]: https://github.com/restatedev/sdk-shared-core/pull/125
 

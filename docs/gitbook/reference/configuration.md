@@ -22,10 +22,9 @@ Quick reference for every process environment variable, Restate server setting, 
 
 ## Restate server settings
 
-| Setting                                                  | Value / Default       | Purpose                                                                                                           |
-| -------------------------------------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL` | **`true`** (required) | Enables Explicit Recovery Protocol v1 and Manifest v6 discovery on the Restate server.                            |
-| `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT`            | `1m` (default)        | Idle time before Restate closes an attempt stream (suspends if an RPC/signal is outstanding; restarts otherwise). |
+| Setting                                       | Value / Default | Purpose                                                                                                           |
+| --------------------------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` | `1m` (default)  | Idle time before Restate closes an attempt stream (suspends if an RPC/signal is outstanding; restarts otherwise). |
 
 ## Handler, object, and endpoint options
 

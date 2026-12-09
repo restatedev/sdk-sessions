@@ -24,8 +24,7 @@ This repository has two libraries:
   OpenCode. The framework keeps its storage in the key's database; each turn survives a crash and stops on cancellation.
 
 Session objects run on Restate's explicit recovery protocol, so they need the
-`ghcr.io/restatedev/restate:session-objects-protocol` image with
-`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true` set. See [Getting started](#getting-started) to run it.
+`ghcr.io/restatedev/restate:1.8.2-sessions` image. See [Getting started](#getting-started) to run it.
 
 ## A session object
 
@@ -70,8 +69,7 @@ Start Restate:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 ```
 
 Register the service and call it:

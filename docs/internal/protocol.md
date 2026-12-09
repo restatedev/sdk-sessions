@@ -62,8 +62,7 @@ in order. What depended on it:
 - **A send Restate would refuse** (an empty idempotency key) fails the commit with a `TerminalError` (400), and the
   group is dropped with its rows (S-31).
 - **No journal**: no state read is journaled, there is no journal view to hide the database from.
-- **Only the runtime image serves the protocol** (`ghcr.io/restatedev/restate:session-objects-protocol`, with
-  `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`); no Restate release does yet, so the CI job that ran
+- **Only the runtime image serves the protocol** (`ghcr.io/restatedev/restate:1.8.2-sessions`); no Restate release does yet, so the CI job that ran
   the suites on the newest release was dropped ([testing.md](testing.md#e2e-suites-and-ci-jobs)).
 
 ## What was learned the hard way

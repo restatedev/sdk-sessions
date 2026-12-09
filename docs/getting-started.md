@@ -62,12 +62,11 @@ node notes.ts                                   # the service, on port 9080
 ```
 
 In another terminal, start Restate. Session objects run on Restate's explicit recovery protocol, which no released
-Restate serves yet: run the image of the runtime's `session-objects-protocol` branch, with the protocol's flag on.
+Restate serves yet: run the runtime's session objects image, `ghcr.io/restatedev/restate:1.8.2-sessions`.
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 ```
 
 In a third terminal, tell Restate where the service is, then call it. Restate runs in Docker, so it reaches the service
@@ -90,7 +89,7 @@ Without the CLI, register through Restate's admin API:
   how to make a handler safe to run again.
 - A statement the database rejects (SQL with an error) fails the request with a `TerminalError`, which Restate does not retry.
   See [the database](sessions/database.md#errors).
-- A Restate without the explicit recovery protocol (any release so far, or the image without the flag) cannot run a
+- A Restate without the explicit recovery protocol (any release so far) cannot run a
   session object: registering the service fails with "the Restate server is too old", and an invocation of another
   protocol is answered with an HTTP 415.
 

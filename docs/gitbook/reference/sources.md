@@ -4,15 +4,15 @@ This edition documents **`restatedev/sdk-sessions` v0.14.1** at release commit *
 
 ## Pinned dependency versions
 
-| Component                             | Version / Revision                                                                                                         |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `restatedev/sdk-sessions`             | `v0.14.1` (`760574673a7f575e20eb14ac173c7667672c35b5`)                                                                     |
-| `restate-sdk-shared-core`             | `8.7.4` (`b0db3a820be41e5a263207d2d0fd45b2634c9b78`, includes PR `#125` Explicit Recovery VM & PR `#129` audit fixes)      |
-| `@restatedev/restate-sdk`             | `1.18.2`                                                                                                                   |
-| Embedded SQLite engine (`turso_core`) | `0.8.2`                                                                                                                    |
-| Local hybrid cache (`foyer`)          | `0.22.3`                                                                                                                   |
-| Node.js runtime                       | `>= 24`                                                                                                                    |
-| Restate CI server image               | `ghcr.io/restatedev/restate:session-objects-protocol` (with `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`) |
+| Component                             | Version / Revision                                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `restatedev/sdk-sessions`             | `v0.14.1` (`760574673a7f575e20eb14ac173c7667672c35b5`)                                                                |
+| `restate-sdk-shared-core`             | `8.7.4` (`b0db3a820be41e5a263207d2d0fd45b2634c9b78`, includes PR `#125` Explicit Recovery VM & PR `#129` audit fixes) |
+| `@restatedev/restate-sdk`             | `1.18.2`                                                                                                              |
+| Embedded SQLite engine (`turso_core`) | `0.8.2`                                                                                                               |
+| Local hybrid cache (`foyer`)          | `0.22.3`                                                                                                              |
+| Node.js runtime                       | `>= 24`                                                                                                               |
+| Restate CI server image               | `ghcr.io/restatedev/restate:1.8.2-sessions`                                                                           |
 
 ## Use the pinned source
 

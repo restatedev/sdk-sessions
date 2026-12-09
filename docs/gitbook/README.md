@@ -46,4 +46,4 @@ flowchart TB
 
 This edition documents **`restatedev/sdk-sessions` v0.14.1** (`760574673a7f`), built on **`restate-sdk-shared-core` 8.7.4** (`b0db3a8`) and **`@restatedev/restate-sdk` 1.18.2**.
 
-You need **Node 24 or later** (which executes TypeScript files directly without a build step) and a Restate runtime with the **Explicit Recovery Protocol** enabled (`RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`). See [Version and sources](reference/sources.md) for the exact Docker image, native platform targets, and validation record.
+You need **Node 24 or later** (which executes TypeScript files directly without a build step) and a Restate runtime that serves the **Explicit Recovery Protocol**: the image `ghcr.io/restatedev/restate:1.8.2-sessions`. See [Version and sources](reference/sources.md) for the exact Docker image, native platform targets, and validation record.

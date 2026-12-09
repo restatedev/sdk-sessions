@@ -17,8 +17,7 @@ await restate.serve(counter, clock);
 - `RESTATE_SERVE_ONLY=a,b` deploys one program in parts. A name it lists that the program does not serve throws.
 - `restate.connect({ services, name })` connects out to Restate instead of listening. `name` is the deployment you
   register (`connect://name`), and the key is `RESTATE_CONNECT_KEY`. The server must accept deployments that connect
-  out, and, as for every session object, serve the explicit recovery protocol with
-  `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`: ask whoever runs a hosted server whether it does. Use it
+  out, and, as for every session object, serve the explicit recovery protocol: ask whoever runs a hosted server whether it does. Use it
   rather than the SDK's own `connect`: it honours `RESTATE_SERVE_ONLY` and refuses a `restate.remote` handle.
 - For another port or server, bind what `restate.served` lists to the SDK's endpoint:
 
@@ -35,7 +34,7 @@ await endpoint.listen(9081);
 - A session object needs a bidirectional stream. A fetch or Lambda endpoint refuses its invocations with a
   `TerminalError`. An HTTP/1.1 handler serves one only when built with `{ bidirectional: true }`; otherwise the
   invocation fails, and Restate pauses it.
-- A Restate without the explicit recovery protocol (any release so far, or the image without its flag) cannot register
+- A Restate without the explicit recovery protocol (any release so far) cannot register
   a deployment with a session object, and an invocation of another protocol gets an HTTP 415: the handler never runs.
 - A size variable that is not a size, or an object store URL that names no store, fails every database open with
   its message. The process keeps serving and the invocations are retried: check its log.
@@ -99,8 +98,7 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 
 ## Limits
 
-- A Restate with the explicit recovery protocol and its flag on: the image
-  `ghcr.io/restatedev/restate:session-objects-protocol` with `RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true`
+- A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-sessions`
   ([getting started](../getting-started.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the
   package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.

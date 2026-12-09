@@ -96,13 +96,12 @@ test('an award counts once, however many attempts run it', async () => {
 ## Against a real Restate
 
 Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
-its image, with the explicit recovery protocol's flag on ([getting started](../getting-started.md#run-it)):
+its session objects image ([getting started](../getting-started.md#run-it)):
 
 ```sh
 node notes.ts
 docker run --rm -p 8080:8080 -p 9070:9070 --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/notes/alice/add --json '"Buy milk"'
 ```

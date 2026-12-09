@@ -1,10 +1,10 @@
 // The restate-server the tests against a Restate server start: the binary
 // RESTATE_SERVER names, which must serve the explicit recovery protocol. No
 // released restate-server does: take the one in the runtime's image, as CI
-// does. The server is started with the protocol's experimental flag on.
+// does.
 import { type ChildProcess, spawn, type SpawnOptions } from 'node:child_process';
 
-const IMAGE = 'ghcr.io/restatedev/restate:session-objects-protocol';
+const IMAGE = 'ghcr.io/restatedev/restate:1.8.2-sessions';
 
 /** Why there is no server to start: what to set, and how to get the binary. */
 const unset = `RESTATE_SERVER is not set. The suites start a restate-server with the explicit recovery protocol, which no
@@ -21,10 +21,7 @@ export function restateServer(): string {
   return binary;
 }
 
-/** Start the restate-server with `args`, its environment `options.env` (else this process's) and the protocol's flag. */
+/** Start the restate-server with `args`, in its environment `options.env` (else this process's). */
 export function spawnServer(args: string[], options: SpawnOptions = {}): ChildProcess {
-  return spawn(restateServer(), args, {
-    ...options,
-    env: { ...(options.env ?? process.env), RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL: 'true' },
-  });
+  return spawn(restateServer(), args, { ...options, env: options.env ?? process.env });
 }

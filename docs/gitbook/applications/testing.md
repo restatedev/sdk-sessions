@@ -134,14 +134,13 @@ With a scripted model, you can deterministically assert every invariant in `docs
 
 ## Layer 3: End-to-end tests against a real Restate server
 
-For protocol-level behavior (heartbeats, suspension, `ctx.invocation.storage`, named signals, cancellation of suspended invocations, and SIGTERM `goAway`), run against the protocol-enabled Restate Docker image with a **short inactivity timeout** so suspension tests finish in seconds instead of minutes:
+For protocol-level behavior (heartbeats, suspension, `ctx.invocation.storage`, named signals, cancellation of suspended invocations, and SIGTERM `goAway`), run against the Restate Docker image that serves explicit recovery with a **short inactivity timeout** so suspension tests finish in seconds instead of minutes:
 
 ```sh
 docker run --rm -p 8080:8080 -p 9070:9070 \
   --add-host=host.docker.internal:host-gateway \
-  -e RESTATE_EXPERIMENTAL_ENABLE_EXPLICIT_RECOVERY_PROTOCOL=true \
   -e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s \
-  ghcr.io/restatedev/restate:session-objects-protocol
+  ghcr.io/restatedev/restate:1.8.2-sessions
 ```
 
 Pair that with `RESTATE_SESSIONS_HEARTBEAT=750` in your Node test process (`750 ms < 3000 ms / 2`) so kept-alive `ctx.working` / `ctx.stoppable` handlers beat cleanly while `ctx.suspendable` handlers suspend in ~3 seconds!
