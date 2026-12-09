@@ -17,6 +17,7 @@ import type { AttemptHost } from './host.ts';
 import { Link } from './link.ts';
 import { type Database, Attempt, type ObjectConfig } from './session.ts';
 import type { Scope } from './stop.ts';
+import { QUERY_HANDLER, runQuery } from './query.ts';
 
 /** A session object's request: the SDK's, with the number of the attempt, from 1. */
 export type SessionRequest = restate.Request & { readonly attempt: number };
@@ -247,6 +248,8 @@ interface ObjectState {
 interface HandlerEntry {
   fn: Fn<never>;
   view: boolean;
+  /** `__query` (query.ts): a view that runs the SQL of its input, with no function of the object's. */
+  query?: true;
   /** The entry's own SDK options (`{ handler, ...options }`), and its object's. */
   options: HandlerOptions;
   objectOptions: restate.ObjectOptions | undefined;
@@ -444,6 +447,7 @@ function attempt(entry: HandlerEntry, host: AttemptHost, input: unknown, run: Re
   const { defaultSerde: serde } = run;
   const session = new Attempt(host, view, { ...object.config, serde });
   session.openNow();
+  if (entry.query) return withAttempt(() => runQuery(session, input), session, host.stop);
   const context = view ? contextOf(host, session.db, { view: true, serde }) : contextOf(host, session.db, { serde });
   return withAttempt(async () => fn(context as never, input), session, host.stop);
 }
@@ -584,6 +588,9 @@ export function sessionObject<
   const { name, schema, handlers = {}, views = {}, description, metadata, options } = definition;
   const both = Object.keys(handlers).filter((key) => key in views);
   if (both.length > 0) throw new Error(`${name}: ${both.join(', ')} is a handler and a view: name one otherwise`);
+  if (QUERY_HANDLER in handlers || QUERY_HANDLER in views) {
+    throw new Error(`${name}: ${QUERY_HANDLER} is the name of the handler Restate queries the database with`);
+  }
   refuseOptions(name, options);
   const object: ObjectState = { config: { schema: schema ? new Schema(name, schema) : undefined } };
   const sdkHandlers: Record<string, (ctx: restate.ObjectContext, input?: unknown) => Promise<unknown>> = {};
@@ -598,6 +605,15 @@ export function sessionObject<
       entries.set(key, entry);
     }
   }
+  // Not one of the SDK object's handlers, so in no manifest: only Restate's runtime calls it.
+  entries.set(QUERY_HANDLER, {
+    fn: async () => undefined,
+    view: true,
+    query: true,
+    options: {},
+    objectOptions: options,
+    object,
+  });
   const made = restate.object({
     name,
     description,
