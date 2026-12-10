@@ -1,16 +1,15 @@
 # Maintaining this manuscript
 
-The repository's `.gitbook.yaml` points to `docs/gitbook/`. Edit the Markdown here and use `SUMMARY.md` for the chapter list. GitBook Git Sync can read this configuration if a space is connected to the repository.
+The book is plain Markdown, read on GitHub: start at [README.md](README.md). Mermaid diagrams render there too.
 
-For a source refresh, pin a single upstream commit, read the current package export maps and semantic specification, and check whether historical design notes describe retired behavior. Refresh the version notes, pinned source links, runnable examples, and validation record. Use the same Markdown to create the rendered edition.
+`SUMMARY.md` is the chapter list, and `README.md` repeats it under "Contents"; the check fails when the two differ. The repository's `.gitbook.yaml` points to `docs/gitbook/`, so a GitBook space can also read the book through Git Sync.
+
+For a source refresh, pin a single upstream commit, read the current package export maps and semantic specification, and check whether historical design notes describe retired behavior. Refresh the version notes, pinned source links, runnable examples, and validation record.
 
 ```sh
 python3 docs/gitbook/checks/check_book.py
-npm --prefix .tools/gitbook ci --ignore-scripts
-npm --prefix .tools/gitbook run build
-python3 -m http.server 8765 --directory .tools/gitbook/dist
 ```
 
-The GitHub Actions workflow verifies and builds the guide on relevant pull requests. It publishes the generated site from `main` when the repository's Pages source is set to GitHub Actions. GitHub Pages on this public repository is a public edition. The Pages workflow does not require the SDK toolchain, a Restate server, or model credentials.
+The GitHub Actions workflow runs this check on pull requests that touch the book. It does not need the SDK toolchain, a Restate server, or model credentials.
 
 The guide's TypeScript quickstarts are in `examples/`. Contextual snippets are shorter, with their full upstream examples linked where applicable.

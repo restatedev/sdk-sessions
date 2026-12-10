@@ -72,6 +72,11 @@ def check(source):
             if path.relative_to(BOOK).as_posix() not in nav:
                 errors.append(f"{path.name}: chapter missing from SUMMARY.md")
 
+    readme = contents[BOOK / "README.md"]
+    listed = LINKS.findall(readme.partition("\n## Contents\n")[2].partition("\n## ")[0])
+    if listed != [link for link in nav if link != "README.md"]:
+        errors.append("README.md's contents differ from SUMMARY.md")
+
     config = (REPO / ".gitbook.yaml").read_text()
     for entry in ("root: ./docs/gitbook/", "readme: README.md", "summary: SUMMARY.md"):
         if entry not in config:
