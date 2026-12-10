@@ -211,18 +211,13 @@ discovery turned off, and records each model step and tool call as a span in Res
 
 ## Documentation
 
-- [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
-- [Getting started](docs/start/first-session.md), then [concepts](docs/start/mental-model.md) for the model on one page.
+[`docs/`](docs/README.md) is one book, read on GitHub: start with
+[the mental model](docs/start/mental-model.md) and [your first session object](docs/start/first-session.md), then go
+to the chapter your question is about (session objects, agents, integrations, applications, architecture, reference).
+[The specification](docs/semantics.md) has every rule for handlers, views and turns, with the tests that cover them.
+
 - [The tutorial](packages/template/README.md): builds a wallet one idea per file, from a session object with one
   handler to a pi assistant.
-- Session objects: [the database](docs/sessions/database.md), [retries](docs/sessions/retries.md),
-  [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
-  [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
-  [operations](docs/applications/operations.md), [testing](docs/applications/testing.md).
-- Agents: [overview](docs/agents/README.md), [pi](docs/integrations/pi.md),
-  [LangGraph](docs/integrations/langgraph.md), [OpenCode](docs/integrations/opencode.md), [turns](docs/agents/turns.md),
-  [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
-- [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its
   [storage addon](packages/sessions/native/README.md), and [`@restatedev/agents`](packages/agents/README.md), plus
   [the examples](packages/examples/README.md).

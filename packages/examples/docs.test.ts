@@ -8,6 +8,7 @@
 // - Every relative link resolves to a file or a directory, and a link with an
 //   anchor into a Markdown file names one of its headings, as GitHub makes
 //   their anchors.
+// - The "Contents" of docs/README.md links every other page, and only pages.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -131,9 +132,23 @@ function links(text: string): { at: number; target: string }[] {
 const PAGES = pages(DOCS).toSorted();
 const name = (path: string) => relative(ROOT, path);
 
+/** The pages the "Contents" section of docs/README.md links to, without anchors. */
+function contents(): Set<string> {
+  const index = join(DOCS, 'README.md');
+  const section = /^## Contents\n([\s\S]*?)(?=^## )/m.exec(readFileSync(index, 'utf8'))?.[1] ?? '';
+  return new Set(links(section).map(({ target }) => resolve(DOCS, decodeURIComponent(target.split('#')[0]!))));
+}
+
 describe('docs', () => {
-  it('has pages', () => {
-    assert.ok(PAGES.map(name).includes('docs/README.md'));
+  it('lists every page in the contents of docs/README.md, and nothing else', () => {
+    const listed = contents();
+    const others = PAGES.filter((page) => page !== join(DOCS, 'README.md'));
+    assert.deepEqual(others.filter((page) => !listed.has(page)).map(name), [], 'pages missing from the contents');
+    assert.deepEqual(
+      [...listed].filter((page) => !others.includes(page)).map(name),
+      [],
+      'contents entries that are no page',
+    );
   });
 
   for (const page of PAGES) {
