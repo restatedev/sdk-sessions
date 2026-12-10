@@ -63,9 +63,12 @@ sequenceDiagram
 - A handler is registered as an exclusive handler of its object, a view as a shared one. Restate runs one
   handler per key at a time, and views beside it.
 - A view reads one snapshot: the database as committed when its invocation started. Every read of the view sees the
-  same snapshot, whatever the handlers commit meanwhile.
+  same snapshot, whatever the handlers commit meanwhile. To see newer commits, call the view again: a view that polls
+  in a loop sees the same rows every time.
 - A view that is still reading after the handlers made further checkpoints since its snapshot fails with "is gone", a
-  storage error, which Restate retries. Keep views short.
+  storage error, which Restate retries on a newer snapshot. The storage keeps the last two checkpoints. Keep views
+  short.
+- A view opens the database on its first call: one that only calls `ctx.cancel` never opens it.
 - A key that has never been written reads as empty tables: the view applies the schema in its own session, which
   stores nothing.
 

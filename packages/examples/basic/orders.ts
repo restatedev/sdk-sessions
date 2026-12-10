@@ -71,6 +71,7 @@ interface Order {
   qty: number;
 }
 
+// #region place
 async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
   // The same on every attempt of this invocation: the order's id.
   const id = ctx.request.id;
@@ -97,6 +98,7 @@ async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
   );
   return 'paid';
 }
+// #endregion
 
 async function ship(ctx: restate.SessionContext, id: string) {
   await ctx.db.execute("UPDATE orders SET status = 'shipped' WHERE id = ?", [id]);

@@ -50,6 +50,29 @@ async function expire(ctx: restate.SessionContext) {
 }
 ```
 
+## Which one
+
+|            | In                 | Returns    | Made                               | On a retry                                          |
+| ---------- | ------------------ | ---------- | ---------------------------------- | --------------------------------------------------- |
+| `ctx.rpc`  | a handler, a view  | the answer | at once                            | made again; with a key, gets the first's result     |
+| `ctx.send` | a handler          | nothing    | at once, or after its `delay`      | made again; with a key, Restate drops the repeat    |
+| `tx.send`  | a transaction body | nothing    | with the commit, never on rollback | made again only by a transaction that commits again |
+
+```mermaid
+sequenceDiagram
+    participant H as place
+    participant TX as transaction
+    participant R as Restate
+    H->>TX: INSERT the order
+    H->>TX: tx.send(orders, key).expire(), kept until the commit
+    alt the body resolves
+        TX->>R: one atomic group: the pages, the head, the send
+        R-->>H: applied: the row and the send, together
+    else the body rejects
+        TX->>TX: rolled back: no row, no send
+    end
+```
+
 ## On a retry
 
 - **`ctx.rpc`** makes the call again on every attempt that reaches it. The package makes up no idempotency key. With
@@ -69,6 +92,8 @@ async function expire(ctx: restate.SessionContext) {
   attempt that reaches it sends again. Give those sends an idempotency key.
 - A delayed `tx.send` counts its delay from the commit.
 - After the attempt ended, `ctx.send` is dropped and `ctx.rpc` rejects.
+- A `ctx.send` in a transaction body is made at once, and stays made if the transaction rolls back. Use `tx.send`
+  there.
 
 ## Idempotency keys
 
@@ -88,6 +113,8 @@ async function expire(ctx: restate.SessionContext) {
 - `ctx.rpc({ service, key, handler, input, inputSerde, outputSerde, idempotencyKey, headers })`: a call to a target known
   only at run time. `ctx.send` takes the same shapes.
 - Call options: `idempotencyKey`, `headers`. Send options add `delay`, in milliseconds or a `Duration`.
+- A send or call with an empty idempotency key, or a send with a negative delay, throws a `TerminalError` of code 400,
+  and is not made.
 - A send returns nothing, and no invocation id. When you need a call's result, make the call before the transaction,
   with a key, and record its outcome in the transaction.
 - `ctx.send` and `ctx.rpc` take a `restate.remote` handle in place of a definition, for something another program

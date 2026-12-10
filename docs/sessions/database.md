@@ -80,6 +80,16 @@ const inventory = restate.sessionObject({
 });
 ```
 
+| Call                     | In                         | Returns                                             |
+| ------------------------ | -------------------------- | --------------------------------------------------- |
+| `query<T>(sql, params?)` | handler, view, transaction | the rows, as objects by column name                 |
+| `get<T>(sql, params?)`   | handler, view, transaction | the first row, or `undefined`                       |
+| `values(sql, params?)`   | handler, view, transaction | the rows, as arrays in column order                 |
+| `execute(sql, params?)`  | handler, transaction       | nothing; outside a transaction, a commit of its own |
+| `transaction(body)`      | handler                    | what `body(tx)` returns, once its statements commit |
+
+Bind values with `?` parameters rather than building SQL text from them.
+
 ## What is durable when
 
 - A commit is durable once its promise resolves: a statement's outside a transaction, `transaction()`'s for its body.
@@ -103,7 +113,10 @@ const inventory = restate.sessionObject({
   with an SQL error. `tx` is invalid once the body settles.
 - The body's `tx` calls run in call order before the commit, even one the body does not await.
 - Known limit: a `ctx.db` call made by work that started before the transaction, which the body then awaits, is not
-  refused. The two wait for each other forever.
+  refused. The two wait for each other forever. Await earlier database calls before the transaction starts.
+- Keep a transaction's body short. A call to another service or a model request inside it holds `ctx.db` while it
+  waits, and its effect stays if the transaction then rolls back. Make the call before the transaction, and record its
+  result in it.
 
 ## Errors
 
@@ -116,16 +129,21 @@ const inventory = restate.sessionObject({
 - Known limit: the package does not export the SQL error's class. Tell it apart by `cause.name === 'SqlError'`.
 - Two columns with the same name in one `query` or `get` row are an SQL error: alias one with `AS`, or use `values`.
 - A storage error rejects unchanged, and Restate retries the attempt.
+- Once the attempt has ended (a suspension, a shutdown), a database call rejects with the attempt's end and reaches
+  nothing ([long work](long-work.md#what-suspends)).
 
 ## Values
 
 | SQL     | JavaScript                                                       |
 | ------- | ---------------------------------------------------------------- |
-| NULL    | `null`                                                           |
+| NULL    | `null` (`undefined` as a parameter)                              |
 | INTEGER | `number`, or `bigint` beyond 2^53; a boolean parameter is 0 or 1 |
-| REAL    | `number`                                                         |
+| REAL    | `number` (a non-integral parameter)                              |
 | TEXT    | `string`                                                         |
 | BLOB    | `Buffer` (any `Uint8Array` as a parameter)                       |
+
+A handler's result is JSON by default, which has no `bigint` and writes a `Buffer` as an object of bytes: convert them
+before returning them.
 
 ## The schema
 
@@ -140,6 +158,16 @@ const inventory = restate.sessionObject({
 - `@restatedev/agents` keeps pi's tables in the same database, named `restate_pi_…`,
   and LangGraph's checkpoints in tables named `langgraph_…`. Give yours other
   names.
+
+## A database beside `ctx.db`
+
+`database(ctx.db, name)`, from `@restatedev/sessions/internal`, opens another database of the same key, for a library
+that keeps its tables apart from yours (`@restatedev/agents` keeps OpenCode's in one named `opencode`).
+
+- It is stored in the same key's state, and its handler is the key's: one writer at a time, as for `ctx.db`.
+- Its name matches `^[\w.-]{1,64}$`. It opens on its first call, applies no `schema`, and its transactions have no
+  `send`.
+- It is saved before `ctx.db` when the handler settles.
 
 ## Exactly
 

@@ -22,7 +22,15 @@ async function award(ctx: restate.SessionContext, points: number) {
 ```
 
 `ctx.request.id` is the invocation id. An id from the input (an order id, a transfer id) works the same way, and also
-makes a request the caller sends twice count once.
+makes a request the caller sends twice count once:
+
+| Record the write under | It counts once across                                                                              |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `ctx.request.id`       | the attempts of one invocation: crashes, shutdowns, suspensions                                    |
+| an id from the input   | those, and the invocations a caller sends with the same id, beyond Restate's idempotency retention |
+
+A row found under an id from the input may hold other values than the request: compare them, and refuse a request that
+reuses an id for something else, rather than answering it with the first one's result.
 
 A call is made again by every attempt that reaches it. Give it an idempotency key built from a stable id, so that a
 retry reaches the first attempt's call and gets its result:
@@ -87,6 +95,50 @@ maps errors of your choice to terminal ones. Neither kind of error undoes what t
 Restate keeps an idempotency key for the target's idempotency retention, one day by default. A retry after that makes
 the call again.
 
+## A handler of several steps
+
+An order that records itself, reserves stock, charges a card, books a courier and confirms, from
+[`basic/orders.ts`](../../packages/examples/basic/orders.ts). Each step is safe to reach again:
+
+<!-- from: packages/examples/basic/orders.ts#place -->
+
+```ts
+async function place(ctx: restate.SessionContext, { sku, qty }: Order) {
+  // The same on every attempt of this invocation: the order's id.
+  const id = ctx.request.id;
+  await ctx.span('record', () =>
+    ctx.db.execute("INSERT OR IGNORE INTO orders (id, sku, qty, status) VALUES (?, ?, ?, 'placed')", [id, sku, qty]),
+  );
+  // A retry makes the call again; with this key, it gets the first call's result.
+  const reserved = await ctx.span('reserve', () =>
+    ctx.rpc(stock, sku, { idempotencyKey: `${id}:reserve` }).reserve({ order: id, qty }),
+  );
+  if (!reserved) throw new restate.TerminalError(`no ${sku} left`);
+  // Kept alive while the provider answers, however long that takes.
+  const charge = await ctx.span('charge', () => ctx.working(() => chargeCard(ctx.key, id)));
+  const pickup = await ctx.span('courier', () => ctx.rpc(courier, { idempotencyKey: `${id}:courier` }).book(id));
+  await ctx.span('confirm', () =>
+    ctx.db.transaction(async (tx) => {
+      // A retry finds the order paid, with its send: it sends nothing more.
+      const order = await tx.get<{ status: string }>('SELECT status FROM orders WHERE id = ?', [id]);
+      if (order?.status !== 'placed') return;
+      await tx.execute("UPDATE orders SET status = 'paid', charge = ?, pickup = ? WHERE id = ?", [charge, pickup, id]);
+      // Made once this transaction commits.
+      tx.send(orders, ctx.key, { delay: { seconds: 30 } }).ship(id);
+    }),
+  );
+  return 'paid';
+}
+```
+
+- A crash before the first commit: the next attempt records the order.
+- After it: `INSERT OR IGNORE` finds the row, and the keyed calls reach the first attempt's invocations and get their
+  results.
+- The charge runs again: `chargeCard` stands for a provider that charges an order once, by its id.
+- After the confirming transaction committed: the next attempt finds the order paid, and sends nothing more.
+
+Each `ctx.span` is a bar in Restate's UI, with the calls and commits made inside it under it.
+
 ## Exactly
 
 - [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): an attempt starts from the first line, and finds
@@ -98,5 +150,6 @@ the call again.
   calls and sends on a new attempt.
 - [S-33](../semantics.md#how-an-attempt-ends): how the function's outcome ends the attempt; `retryAfter` and
   `asTerminalError`.
+- [S-39](../semantics.md#spans): a span, and what is nested under it.
 - [A-2](../semantics.md#restate), [A-3](../semantics.md#restate), [A-9](../semantics.md#restate): the invocation id,
   Restate's retries, idempotency keys.

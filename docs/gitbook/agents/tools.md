@@ -109,7 +109,7 @@ Here is where each framework hands you its `AbortSignal` — and what happens if
 
 ## Parallel tools and `ctx.suspendable`
 
-Models frequently request several tool calls in a single round, and frameworks execute them concurrently. Remember Rule `S-26` from [Long work, cancellation, and suspension](../sessions/long-work.md):
+Models frequently request several tool calls in a single round, and frameworks execute them concurrently. Remember Rule `S-26` from [Long work, cancellation, and suspension](../../sessions/long-work.md):
 
 - `ask` wraps the entire turn in one shared `ctx.stoppable` scope.
 - If Tool A enters `ctx.suspendable(() => ctx.rpc(approvals, ...))`, that pauses `ask`'s shared scope — including for Tool B running alongside it!

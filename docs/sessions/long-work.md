@@ -55,7 +55,7 @@ async function order(ctx: restate.SessionContext, prompt: string) {
   database calls that wait for Restate.
 - While the count is above zero, the attempt sends Restate a heartbeat whenever it has written nothing for a whole
   interval: `RESTATE_SESSIONS_HEARTBEAT` in milliseconds if set; else a third of the handler's `inactivityTimeout`,
-  else of its object's, else of a minute (20 seconds). It is never silent for twice the interval. A timeout set only
+  else of its object's, else of the endpoint's default service options', else of a minute (20 seconds). It is never silent for twice the interval. A timeout set only
   on the server is not seen: there, set `RESTATE_SESSIONS_HEARTBEAT` below half of it.
 - While the count is zero, nothing keeps the attempt alive: not a pending `ctx.rpc`, a timer, a promise or JavaScript
   work.
@@ -96,6 +96,8 @@ sequenceDiagram
   awaited or not). The next attempt starts when that arrives, or when the invocation is
   cancelled ([cancellation](cancellation.md#a-cancellation-of-a-suspended-invocation)).
 - With nothing to wait for, the next attempt starts at once.
+- A suspended invocation still holds its key: the key's next handler invocation waits until it ends. Views run, and so
+  do other keys and services, such as the one that answers the call.
 - The attempt that resumes runs from the first line. What ran before the `ctx.suspendable` runs again, and the call
   inside it needs an idempotency key to reach the same invocation.
 - After its attempt ended, the function runs on until it settles, and nothing it does reaches Restate: `ctx.rpc`

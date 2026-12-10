@@ -50,11 +50,11 @@ async function stop(ctx: restate.ViewContext, invocationId: string) {
 
 ```mermaid
 flowchart TD
-    C["Restate cancels the invocation"] --> P{"ctx.rpc results pending?"}
+    C["Restate cancels the invocation"] --> P{"ctx.rpc results or signal reads pending?"}
     P -- yes --> R["each rejects with CancelledError, and the calls are cancelled"]
-    P -- no --> S{"ctx.stoppable scope open?"}
+    P -- no --> S{"ctx.stoppable scope open, paused or not?"}
     S -- yes --> G["its signal aborts with CancelledError"]
-    S -- no --> O["owed to the next ctx.db call, ctx.rpc or ctx.stoppable"]
+    S -- no --> O["owed to the next ctx.db call, ctx.rpc, signal read or ctx.stoppable"]
     R --> D["delivered"]
     G --> D
     O --> D
@@ -65,10 +65,12 @@ flowchart TD
 
 - The calls cancelled are this attempt's `ctx.rpc` calls whose result had not arrived, awaited or not. Calls of
   earlier attempts, calls made afterwards, and sends are not cancelled.
-- An owed cancellation fails the next `ctx.db` call (a statement, a transaction) or `ctx.rpc` before it issues
-  anything, or aborts the signal of the next `ctx.stoppable` from its start.
+- An owed cancellation fails the next `ctx.db` call (a statement, a transaction), `ctx.rpc` or signal read before it
+  issues anything, or aborts the signal of the next `ctx.stoppable` from its start.
 - A cancellation never fails `ctx.send`, `ctx.cancel`, `tx.send`, or a `ctx.db` call already under way: a transaction
-  that has begun commits. So a `CancelledError` from `ctx.db` means the call did nothing.
+  that has begun commits. So a `CancelledError` from `ctx.db` means the call did nothing. Nor does it fail the
+  session's own work (the database's open and schema, its save at the end), `ctx.invocation.storage`'s `get` and
+  `keys`, or a signal send ([signals](signals.md#sending)): these leave it owed.
 - A transaction body that awaits a `ctx.rpc` the cancellation rejects fails and rolls back, unless it catches the
   error.
 - Once delivered, by any path, a function that rejects ends the invocation with a `CancelledError`, whatever it threw.
@@ -123,6 +125,9 @@ const draft = {
 - `ctx.cancel(id)` issues the cancellation at once and returns nothing; handlers and views both have it. An id that
   does not start with `inv` throws a `TerminalError`. A retry cancels again: get the id from something every attempt
   reads the same (a call with an idempotency key, the input), not from what is running at that moment.
+- A kill, through Restate's admin API, is not a cancellation: it ends the invocation at once, and the handler learns
+  nothing of it. Use it when a handler does not stop; [agents](../agents/turns.md#how-a-turn-ends) says what a killed
+  turn leaves.
 - Known limit: a call the handler does not await (`void ctx.rpc(…)`) also takes the cancellation, so the next `ctx.db`
   call is not failed and a handler that returns answers.
 
