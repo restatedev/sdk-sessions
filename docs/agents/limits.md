@@ -57,7 +57,11 @@ what a view needs in a table of your own.
 finishes on the next message** (T-12, C-7, C-8). If an invocation is killed
 mid-turn in Restate and never retried, pi finishes that run when the next
 message is submitted, running any `replay: 'safe'` tool call again under the
-same call id in the next invocation. The same happens when a turn is cancelled
+same call id in the next invocation. If the run pi resumes fails on a model
+error, the next message is still answered after it and the left message stays
+unanswered in the conversation: `ask` passes pi `afterFailedRun: 'continue'`
+unless `settings` give a value. A turn is also left, and finished the same way,
+when it is cancelled
 while suspended on a tool's call or between two attempts and the handler makes
 a `ctx.db` or `ctx.rpc` call before `ask`: that earlier call takes the owed
 cancellation, `ask` never runs in that attempt, pi stores no abort, and the

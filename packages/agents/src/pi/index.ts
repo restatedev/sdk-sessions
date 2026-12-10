@@ -8,6 +8,7 @@ import {
   defineExtension,
   Harness,
   type HarnessOptions,
+  type HarnessSettings,
   ROOT_CONVERSATION_ID,
   type ToolRegistration,
 } from '@earendil-works/pi-durable';
@@ -108,15 +109,23 @@ export function spans(ctx: restate.SessionContext, signal?: AbortSignal): Teleme
   return telemetry;
 }
 
-/** Pass `restartLimit: Infinity` unless the caller sets one: every attempt end looks like a restart to pi. */
-function withRestartLimit(settings: HarnessOptions['settings']): HarnessOptions['settings'] {
-  if (typeof settings === 'function') {
-    return () => {
-      const given = settings();
-      return { ...given, restartLimit: given?.restartLimit ?? Infinity };
-    };
-  }
-  return { ...settings, restartLimit: settings?.restartLimit ?? Infinity };
+/**
+ * pi's settings with `ask`'s defaults, each unless the caller sets it. `restartLimit: Infinity`: every attempt end
+ * looks like a restart to pi. `afterFailedRun: 'continue'`: when a run left by an earlier invocation fails, pi starts
+ * the next run with the message queued behind it; pi's default keeps it queued until the next input, which cannot
+ * arrive while `ask` waits and holds the key.
+ */
+function withDefaults(given: HarnessSettings | undefined): HarnessSettings {
+  return {
+    ...given,
+    restartLimit: given?.restartLimit ?? Infinity,
+    afterFailedRun: given?.afterFailedRun ?? 'continue',
+  };
+}
+
+/** `withDefaults` over either form of pi's `settings` option: the settings, or a function returning them. */
+function withDefaultSettings(settings: HarnessOptions['settings']): HarnessOptions['settings'] {
+  return typeof settings === 'function' ? () => withDefaults(settings()) : withDefaults(settings);
 }
 
 function waitAbort(signal: AbortSignal | undefined): Promise<void> {
@@ -187,7 +196,12 @@ export function ask<Tool extends ToolRegistration = ToolRegistration>(
     if (tools !== undefined) registry.install(defineExtension({ name: 'tools', tools: guardTools(tools, signal) }));
     const harness = await Harness.open(
       await openStorage(ctx.db),
-      { ...open, registry, settings: withRestartLimit(open.settings), telemetry: open.telemetry ?? spans(ctx, signal) },
+      {
+        ...open,
+        registry,
+        settings: withDefaultSettings(open.settings),
+        telemetry: open.telemetry ?? spans(ctx, signal),
+      },
       context,
     );
 

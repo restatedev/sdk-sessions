@@ -76,15 +76,24 @@ chat: (ctx, message: string) => ask(ctx, pi(ctx), message),
 ```
 
 `ask(ctx, options, message, askOptions?)` runs inside one `ctx.stoppable` scope,
-opens pi's Harness over `openStorage(ctx.db)` with `restartLimit: Infinity`
-(unless `settings` give one) and `spans(ctx, signal)`, installs `tools` as the
-extension `tools`, submits `message` to the root conversation under the request
-id, waits for it, reads the answer's text, and closes the Harness.
+opens pi's Harness over `openStorage(ctx.db)` with `restartLimit: Infinity` and
+`afterFailedRun: 'continue'` (unless `settings` give them) and
+`spans(ctx, signal)`, installs `tools` as the extension `tools`, submits
+`message` to the root conversation under the request id, waits for it, reads
+the answer's text, and closes the Harness.
 
 Every attempt Restate ends, every killed process and every suspension looks to
 pi like a restart of a running task; pi's default `restartLimit` of 5 would stop
 resuming work after five such openings, so `ask` passes `restartLimit: Infinity`
 unless your `settings` give a limit.
+
+When a run left by an earlier invocation fails on a model error while the next
+message waits behind it, pi's default `afterFailedRun: 'keep'` keeps that
+message queued until another input arrives, which cannot happen while `ask`
+waits for it. So `ask` passes `afterFailedRun: 'continue'` unless your
+`settings` give a value: pi starts the next run with the queued message, and
+`ask` returns its answer. With `'withdraw'`, `ask` rejects with
+`unanswered: run_failed` instead.
 
 A turn that does not end `done` rejects `ask` with a `TerminalError` whose
 message is `unanswered: <pi's reason>` (`unanswered: model_error`, say). pi's
@@ -295,7 +304,10 @@ const transfer = (ctx: restate.SessionContext) =>
   runs to its end first. The invocation ends with `CancelledError`. When pi
   stored the abort, the history holds the message with no reply, and the next
   message's first model request holds the cancelled message before the new one.
-- **A run left by a killed invocation** finishes on the next message ([known limits](../agents/limits.md#pi)).
+- **A run left by a killed invocation** finishes on the next message; if that
+  resumed run fails on a model error, `afterFailedRun: 'continue'` starts the
+  next run with the new message, leaving the left message unanswered in the
+  conversation ([known limits](../agents/limits.md#pi)).
 
 [Turns](../agents/turns.md) compares these outcomes with LangGraph.
 

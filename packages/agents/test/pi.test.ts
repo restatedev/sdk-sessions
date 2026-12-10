@@ -92,6 +92,23 @@ const waitAbort = (signal: AbortSignal | undefined) =>
     else signal?.addEventListener('abort', stop, { once: true });
   });
 
+async function killInModel(respond: (n: number) => AssistantMessage) {
+  const inModel = Promise.withResolvers<void>();
+  const { models, requests } = scripted((_context, signal, n) => {
+    if (n === 1) {
+      inModel.resolve();
+      return waitAbort(signal);
+    }
+    return Promise.resolve(respond(n));
+  });
+  const object = objectOf(bank, async () => undefined);
+  const left = object.run('inv-left', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'First'));
+  await inModel.promise;
+  left.kill();
+  await until(() => requests[0]!.how !== undefined, 'first request aborted');
+  return { object, models, requests };
+}
+
 /** `tool`, catching what its `execute` throws and returning it as an error result, as many tools do. */
 const returning = (tool: ToolRegistration): ToolRegistration => ({
   ...tool,
@@ -338,6 +355,56 @@ describe('ask: turns, storage, and retries', () => {
     expect(asked).toEqual(['Please move 5 from 1 to 2', 'moved 5', 'Hello']);
     expect(calls).toHaveLength(2);
     expect(calls[1]![1].idempotencyKey).toBe(calls[0]![1].idempotencyKey);
+  });
+
+  it('[T-11][T-12][A-17] a run left by a killed invocation that fails on resume still answers the next message', async () => {
+    const { object, models, requests } = await killInModel((n) =>
+      n === 2 ? unavailable('400 Bad Request') : say('Second answer'),
+    );
+    expect(
+      await object.run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: FAST_RETRY }), 'Second')).result,
+    ).toBe('Second answer');
+    expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Second']);
+
+    const stored = await object.run('read', (ctx) => messages(ctx, piOf(ctx, models))).result;
+    expect(
+      stored.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => [m.role, textOf(m.content)]),
+    ).toEqual([
+      ['user', 'First'],
+      ['user', 'Second'],
+      ['assistant', 'Second answer'],
+    ]);
+  });
+
+  it('[T-11][T-12][T-15] a run left by a killed invocation that fails on resume, followed by a failing next message, rejects with model_error', async () => {
+    const { object, models, requests } = await killInModel(() => unavailable('400 Bad Request'));
+    const error = await object
+      .run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings: () => FAST_RETRY }), 'Second'))
+      .result.catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(restate.TerminalError);
+    expect((error as Error).message).toBe('unanswered: model_error');
+    expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Second']);
+  });
+
+  it('[T-11][T-12][A-17] honours a caller afterFailedRun', async () => {
+    for (const asFn of [false, true]) {
+      const withdraw = { ...FAST_RETRY, afterFailedRun: 'withdraw' as const };
+      const settings: HarnessOptions['settings'] = asFn ? () => withdraw : withdraw;
+      const { object, models, requests } = await killInModel((n) =>
+        n === 2 ? unavailable('400 Bad Request') : say('Third answer'),
+      );
+      const error = await object
+        .run('inv-next', (ctx) => ask(ctx, piOf(ctx, models, [], { settings }), 'Second'))
+        .result.catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(restate.TerminalError);
+      expect((error as Error).message).toBe('unanswered: run_failed');
+      expect(requests.map((r) => r.last)).toEqual(['First', 'First']);
+
+      expect(
+        await object.run('inv-third', (ctx) => ask(ctx, piOf(ctx, models, [], { settings }), 'Third')).result,
+      ).toBe('Third answer');
+      expect(requests.map((r) => r.last)).toEqual(['First', 'First', 'Third']);
+    }
   });
 });
 
