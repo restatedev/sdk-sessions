@@ -1,6 +1,7 @@
 # API map
 
-Complete index of public and internal exports for **`@restatedev/sessions@0.14.1`** and **`@restatedev/agents@0.14.1`**.
+The exports of `@restatedev/sessions` and `@restatedev/agents`, with where each is explained. The package
+[README](../../packages/sessions/README.md) and the source's comments have each in full.
 
 ## `@restatedev/sessions`
 
@@ -8,14 +9,14 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 
 ### Defining and serving session objects
 
-| Export                     | Signature / Shape                                                                          | Purpose                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- |
-| `sessionObject(def)`       | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | Define a keyed session object backed by per-key SQLite state and `EXPLICIT_RECOVERY`.                 |
-| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | Append-only SQL DDL statement or async data migration step.                                           |
-| `serve(...services)`       | `Promise<number>`                                                                          | Serve definitions on `PORT` (default `9080`), filtering via `RESTATE_SERVE_ONLY`.                     |
-| `connect(options)`         | `{ url, name, services, ... }`                                                             | Connect out to a Restate server via `RESTATE_CONNECT_KEY`, filtering via `RESTATE_SERVE_ONLY`.        |
-| `served(services, names?)` | `Service[]`                                                                                | Validate (no `remote` handles), deduplicate, and filter services for custom `restate.endpoint()`.     |
-| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | Lightweight type-safe handle for calling services in another deployment without importing their code. |
+| Export                     | Signature / Shape                                                                          | Purpose                                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `sessionObject(def)`       | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | Define a keyed session object backed by per-key SQLite state and `EXPLICIT_RECOVERY`.             |
+| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | Append-only SQL DDL statement or async data migration step.                                       |
+| `serve(...services)`       | `Promise<number>`                                                                          | Serve definitions on `PORT` (default `9080`), filtering via `RESTATE_SERVE_ONLY`.                 |
+| `connect(options)`         | `{ url, name, services, ... }`                                                             | Connect out to a Restate server via `RESTATE_CONNECT_KEY`, filtering via `RESTATE_SERVE_ONLY`.    |
+| `served(services, names?)` | `Service[]`                                                                                | Validate (no `remote` handles), deduplicate, and filter services for custom `restate.endpoint()`. |
+| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | A typed handle for calling services in another deployment without importing their code.           |
 
 ### `SessionContext` (exclusive handlers) & `ViewContext` (concurrent views)
 
@@ -49,8 +50,6 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `Stop`, `AttemptHost`, `Store`, `AttemptDriver`, `AttemptShutDown` | Harness primitives for testing retry, cancellation, and view snapshot semantics.             |
 | `Schema`, `ensureSchemas`, `openScope`, `locateScopes`, `HEAD_KEY` | Low-level schema and scope hooks used by framework adapters.                                 |
 
----
-
 ## `@restatedev/agents`
 
 ### `@restatedev/agents/pi`
@@ -83,4 +82,4 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `OpenCodeOptions` | `{ config?, model?, agent?, plugins?: Plugin[] \| ((ctx) => Plugin[]), fetch? }`                           | Inline OpenCode config, model/agent selection, per-ctx plugins, and custom HTTP `fetch`.           |
 | `OpenCodeMessage` | `type OpenCodeMessage = SessionMessage.Info`                                                               | Native OpenCode session message record.                                                            |
 
-[Sessions public exports](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/src/index.ts) · [Sessions internal exports](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/src/internal.ts) · [Agents package exports](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/package.json)
+Sources: [`packages/sessions/src/index.ts`](../../packages/sessions/src/index.ts), [`internal.ts`](../../packages/sessions/src/internal.ts), [`packages/agents/package.json`](../../packages/agents/package.json).
