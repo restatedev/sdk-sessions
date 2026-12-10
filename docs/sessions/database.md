@@ -167,7 +167,6 @@ that keeps its tables apart from yours (`@restatedev/agents` keeps OpenCode's in
 - It is stored in the same key's state, and its handler is the key's: one writer at a time, as for `ctx.db`.
 - Its name matches `^[\w.-]{1,64}$`. It opens on its first call, applies no `schema`, and its transactions have no
   `send`.
-- It is saved before `ctx.db` when the handler settles.
 
 ## Exactly
 

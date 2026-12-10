@@ -106,14 +106,10 @@ attempt's record.
 (default `requestId`: `ctx.request.id`). `ctx.request.id` is the same on every attempt, so a retry finds the message of
 the earlier attempt instead of submitting it again.
 
-- **In one attempt**, a second `ask` under an id the session already holds returns that turn's stored answer without
-  making a model request. To ask again in one invocation, pass another `requestId`.
-- **Across attempts**, the same id is the retry: if the turn already finished, `ask` returns its stored answer without a
-  model request; if it was cut off mid-turn, `SessionRestart` resumes it and `ask` waits for the resumed turn to finish.
-- **Across invocations**, an id the session holds returns that turn's stored answer, whichever invocation asked it: an
-  id of the caller's own (an order number, a client's message id) makes a message idempotent. The answer is read
-  positionally from the user message up to the next `user` or `idle` message, keeping any synthetic restart notices
-  inside the turn.
+One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
+([turns](../agents/turns.md#what-a-turn-is)). In OpenCode, a turn cut off mid-way is resumed by `SessionRestart`, and
+`ask` waits for it. The answer is read from the user message up to the next `user` or `idle` message, restart notices
+included.
 
 A message under an id of the caller's, given with the message:
 
@@ -141,8 +137,7 @@ confirm: async (ctx, message: string) => {
 },
 ```
 
-The id must be the same on every attempt: an id made at random in the handler is not found by a retry, so the retry
-submits the message a second time. Make `ask` calls on a key one after the other, not concurrently with `Promise.all`:
+Make `ask` calls on a key one after the other, not concurrently with `Promise.all`:
 two concurrent `ask` calls boot two OpenCode hosts against the same database.
 
 ## History
@@ -277,16 +272,10 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
   claimed turn's running tool parts and incomplete assistant steps failed, publishes OpenCode's `Execution.Interrupted`
   event while releasing the session claim, and rejects with `CancelledError` without asking the model. The next message
   does not resume the cancelled turn.
-- **A turn left by a killed invocation (or by a cancellation `ask` did not take).** If an invocation is killed mid-turn in
-  Restate and never retried — or if an earlier `ctx.db` or `ctx.rpc` call in the handler took an owed cancellation before
-  `ask` ran — the turn remains claimed in the `opencode` database. When the next invocation calls `ask`, OpenCode's
-  `SessionRestart.sweep()` resumes that left turn before answering the new message: OpenCode marks any cut-off tool call
-  interrupted, appends a synthetic restart notice, and asks the model again; if the model calls the tool again, it runs
-  under a new call id inside the **new** invocation. Because `ctx.request.id` is now the new invocation's id, a tool
-  keyed with `${ctx.request.id}:...` (as in the examples) builds a different idempotency key and invokes its callee a
-  second time. An effect that must run at most once across a killed invocation needs an idempotency key independent of
-  `ctx.request.id` (such as a caller-supplied transfer or order id) or an idempotency check of its own at the callee,
-  and handlers that must not leave a cancelled turn behind should keep `ask` first.
+- **A turn left by a killed invocation (or by a cancellation `ask` did not take)** stays claimed, and the next `ask`
+  resumes it before answering ([known limits](../agents/limits.md#opencode)). A tool it calls again runs in the new
+  invocation, so a key built from `ctx.request.id` reaches its callee a second time: an effect that must run once
+  across a killed invocation needs a key of the caller's, or a check of its own at the callee.
 
 [Turns](../agents/turns.md) compares these outcomes with pi and LangGraph.
 

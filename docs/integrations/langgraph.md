@@ -140,23 +140,16 @@ makes the same requests and commits with them.
 `ctx.request.id` is the same on every attempt, so a retry finds the message of
 the earlier attempt instead of putting it in again.
 
-- **In one attempt**, a second `ask` under an id the thread holds, the
-  default included, gets the answer of that message's run, and its own message
-  is not stored. To ask again in one invocation, pass another `requestId`.
-- **Across attempts**, the same id is the retry: a run that ended returns
-  its answer without a model request, and the run of the thread's last
-  message, cut off, is resumed. `ask` tells a turn by its human message: a
-  graph whose node adds a human message during the run is not resumed
-  after a crash ([limits](../agents/limits.md#langgraph)).
-- **Across invocations**, an id the thread holds returns the answer of that
-  message's run, whichever invocation asked it: an id of your own (an order
-  number, a client's message id) makes a message idempotent. The run of the
-  thread's last message, if another invocation left it cut off, is resumed
-  by an `ask` under its id, as LangGraph resumes a thread with pending steps.
-  But once another message followed a run that never ended (cancelled, or
-  left by an invocation never retried), `ask` under its id returns the last
-  message before the next one, which is no answer: the message itself, or
-  the error answer to its cut-off tool call ([limits](../agents/limits.md#langgraph)).
+One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
+([turns](../agents/turns.md#what-a-turn-is)). In LangGraph:
+
+- A retry resumes the run of the thread's last message, cut off, as LangGraph resumes a thread with pending steps;
+  another invocation's `ask` under its id does too.
+- `ask` tells a turn by its human message: a graph whose node adds a human message during the run is not resumed
+  after a crash.
+- Once another message followed a run that never ended (cancelled, or left by an invocation never retried), `ask`
+  under its id returns the last message before the next one, which is no answer: the message itself, or the error
+  answer to its cut-off tool call ([limits](../agents/limits.md#langgraph)).
 
 A message under an id of the caller's, given with the message:
 

@@ -108,7 +108,7 @@ sequenceDiagram
   voter, so the second insert does nothing. Work that is a database write can keep its position in a table of its own
   instead, in the same transaction: then the two are one commit.
 - The index is an integer from 0 to 2^32−1; another rejects with a `TerminalError` of code 400.
-- Send a signal from another key or service, or from the admin API, not from a handler of the waiting invocation's own
+- Send a signal from another key or service, not from a handler of the waiting invocation's own
   key: that handler waits in the key's queue until the waiting invocation ends, which waits for the signal.
 - A payload is read as JSON, whatever the handler's `serde` option. A signal that carries nothing reads as
   `undefined`; one that carries a failure rejects `readAt` with its `TerminalError`.

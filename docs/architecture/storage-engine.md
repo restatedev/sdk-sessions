@@ -69,8 +69,9 @@ flowchart TB
   1 GiB). It keeps only what never changes: manifests, tail entries, packs and ranges of the store's packs. The head is
   always the one Restate sent.
 - Its keys include a random id per database, so one process can serve several Restate clusters.
-- The same memory bounds the database states the process keeps between attempts of a key: a commit's head and pages,
-  for the key's next attempt to start from, after checking them against the head Restate sends. An open whose head is
-  not the one the process last committed, or that follows a commit whose outcome is unknown, reads from Restate.
+- The same memory bounds what the process keeps of each database between attempts: its last commit, and the engine
+  parked at it ([the SQL engine](sql-engine.md#what-the-process-keeps)). A state that another commit overtook since it
+  opened is refused rather than overwrite it, and after a commit whose outcome is unknown the next open syncs with
+  Restate first.
 
 Next: [the SQL engine](sql-engine.md).

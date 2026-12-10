@@ -80,68 +80,32 @@ const assistant = restate.sessionObject({
 
 ## How a turn ends
 
-**Answered.** The caller gets the answer's text. The history holds the
-message, the tool calls and their results, and the reply.
+**Answered.** The caller gets the answer's text. The history holds the message, the tool calls and their results, and
+the reply.
 
-**The attempt dies** (the process crashes, or Restate shuts the attempt
-down). Restate retries the invocation; the retry finds the message and
-resumes the run from what was stored. A model reply that was stored is not
-requested again. The caller waits and gets the answer of the same turn. A
-model request that was cut off is requested again: pi counts it with its
-model errors, and the fourth failure ends the turn unanswered; LangGraph and
-OpenCode request it again with no limit. A tool call that was running runs again
-under the same call id: in pi if its tool is declared `replay: 'safe'`, and
-is otherwise answered "interrupted"; in LangGraph always, unless its result
-was stored; in OpenCode, `SessionRestart` marks the cut-off call as interrupted,
-appends a synthetic restart notice, and asks the model again (table below).
+**The attempt dies** (a crash, or Restate shuts the attempt down). Restate retries the invocation; the retry finds the
+message and resumes the run from what was stored, and the caller gets the answer of the same turn. A model reply that
+was stored is not requested again. A model request or a tool call that was cut off is handled as the table below says.
 
-**Cancelled.** The model request or tool in flight is stopped, and the
-invocation ends with `CancelledError`: the caller gets `[409] Cancelled`.
-The history holds the message with no answer. The next message's first model
-request holds the cancelled message before the new one. Exceptions:
+**Cancelled.** The model request or tool in flight is stopped, and the invocation ends with `CancelledError`: the
+caller gets `[409] Cancelled`. The history holds the message with no answer, and the next message's first model
+request holds it before the new one.
 
-- A cancellation that arrives once `ask` has returned waits for the handler's
-  next `ctx.db` call or `ctx.rpc`, which fails with it. A handler that makes
-  none (or catches that failure) returns, and the caller gets the answer.
-- A tool that ignores the framework's abort signal runs to its end; in pi the
-  turn ends cancelled after it, in LangGraph at once (the tool's function
-  running on in the process), and in OpenCode after OpenCode's interrupt grace
-  window (about 5 s, the tool's function running on in the process).
-- A cancellation of an invocation suspended on a tool's call ends the turn,
-  but that call is not cancelled
+- A cancellation that arrives once `ask` has returned waits for the handler's next `ctx.db` call or `ctx.rpc`, which
+  fails with it. A handler that makes none (or catches that failure) returns, and the caller gets the answer.
+- A tool that ignores the framework's abort signal runs on ([tools](tools.md#stopping)).
+- A cancellation of an invocation suspended on a tool's call ends the turn, but that call is not cancelled
   ([cancellation](../sessions/cancellation.md#a-cancellation-of-a-suspended-invocation)).
 
-[Cancellation](../sessions/cancellation.md) has what a cancellation does to
-a handler in general, and when one that arrives while the invocation waits
-for a retry takes effect.
+**The model fails.** The turn ends with a `TerminalError`, which Restate does not retry, once the framework has given
+up (table below); LangGraph leaves a failure that is not a refusal to Restate's retries, each of which resumes the run.
+The error names the reason only (`unanswered: model_error`, `request refused (401)`, `unanswered: failed`): the
+provider's message, which can echo what the request carried, is on the model request's span in Restate's UI.
 
-**The model fails.** pi retries the request inside the attempt, then ends
-the turn: `ask` rejects with a `TerminalError`, which Restate does not retry,
-and the caller gets that error. Its message names pi's reason only,
-`unanswered: model_error`; the provider's message, which can echo what the
-request carried, is on the model request's span in Restate's UI.
-In LangGraph a model request error carrying an HTTP 4xx status other than 408,
-409, 425 and 429 (or LangChain's `ContextOverflowError`, or LangGraph's
-`GraphRecursionError`, `InvalidUpdateError` or `EmptyInputError`) ends the turn
-with a `TerminalError` that names the error or status only ("request refused
-(401)"), which Restate does not retry. Any other failure is retryable: the
-attempt fails, Restate retries the invocation as its retry policy says, and
-each retry resumes the run; this package sets no limit. The provider's message
-is on the model request's span. In OpenCode, OpenCode retries retryable
-provider errors itself (up to 10 per step) and then ends the turn as failed;
-`ask` rejects with a `TerminalError` (`unanswered: failed`), with the
-provider's message on the step's span.
-
-A turn another invocation left unfinished (killed and never retried): pi
-finishes it when the next message is submitted, running its `replay: 'safe'`
-tool calls again under the same call id (`${ctx.key}:${callId}`); LangGraph
-answers its open tool calls with an error message ahead of the next message;
-OpenCode's `SessionRestart` resumes the left turn before the next message is
-answered. A cancelled turn is not resumed in LangGraph, nor in pi or OpenCode
-when `ask` takes the cancellation; in pi and OpenCode, if an earlier `ctx.db`
-or `ctx.rpc` call in the handler takes an owed cancellation instead, the next
-message finishes or resumes that run first ([pi](limits.md#pi),
-[OpenCode](limits.md#opencode)).
+**Left unfinished** by an invocation that was killed and never retried: in pi and OpenCode the next message finishes
+it; LangGraph answers its open tool calls with an error message (the row "A turn a killed invocation left" below). A
+cancelled turn is not resumed; in pi and OpenCode, if an earlier `ctx.db` or `ctx.rpc` call in the handler took the
+cancellation instead of `ask`, the next message finishes that run first ([stopping a turn](#stopping-a-turn)).
 
 ## Stopping a turn
 
@@ -176,21 +140,18 @@ sequenceDiagram
   when `/send` answers.
 - A cancellation may arrive as the turn commits its answer. Tell the outcome from the invocation (`attach`), not from
   the request to stop.
-- A kill ends the invocation at once, without a cancellation: pi and OpenCode then finish the run on the key's next
-  message, and LangGraph answers its open tool calls with an error message.
+- A kill ends the invocation at once, without a cancellation: the turn is left unfinished ([how a turn ends](#how-a-turn-ends)).
 
 ## Where the frameworks differ
 
-|                                     | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| History read in                     | a handler                                                                           | a handler or a view                                                                | a handler                                                                                                                    |
-| A model request cut off             | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          | requested again via `SessionRestart`, no limit (`maxAttempts: Infinity`)                                                     |
-| A tool call cut off                 | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           | marked interrupted; model asked again with restart notice (new call id if re-called; model may answer without retrying)      |
-| A model request fails               | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate | `TerminalError` (`unanswered: failed`) after OpenCode's retries (up to 10 per step)                                          |
-| Cancelled in a tool that ignores it | the turn ends after the tool                                                        | the turn ends at once                                                              | the turn ends cancelled after OpenCode's ~5 s grace window                                                                   |
-| A turn a killed invocation left     | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 | resumed by `SessionRestart` before the next message is answered                                                              |
-| `ctx.suspendable` in a tool         | pauses the turn's scope (put concurrent long work in `ctx.working`)                 | pauses the run's scope (put concurrent long work in `ctx.working`)                 | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly (sibling: `ctx.working`) |
-| A turn's spans in Restate's UI      | a model request, a tool call, side by side                                          | a node, a model request, a tool call, side by side                                 | a model step (overlapping its tools) and each tool call, side by side                                                        |
+Tools in a turn (their ids, `ctx.suspendable`, a throw): [tools](tools.md#where-the-frameworks-differ).
+
+|                                 | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                                                |
+| ------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| A model request cut off         | requested again; counts with model errors, the 4th failure ends the turn unanswered | requested again, no limit                                                          | requested again via `SessionRestart`, no limit (`maxAttempts: Infinity`)                                                |
+| A tool call cut off             | runs again, same call id, if `replay: 'safe'`; otherwise answered "interrupted"     | runs again, same call id                                                           | marked interrupted; model asked again with restart notice (new call id if re-called; model may answer without retrying) |
+| A model request fails           | `TerminalError` after pi's retries                                                  | `TerminalError` if refused (a 4xx but 408, 409, 425, 429); else retried by Restate | `TerminalError` (`unanswered: failed`) after OpenCode's retries (up to 10 per step)                                     |
+| A turn a killed invocation left | finished when the next message arrives (rerunning `replay: 'safe'` tools)           | its open tool calls answered with an error message                                 | resumed by `SessionRestart` before the next message is answered                                                         |
 
 ## A turn cut off in a tool call, and resumed
 

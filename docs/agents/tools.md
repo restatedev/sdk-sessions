@@ -348,15 +348,15 @@ model, ends the tool's span with the error, and continues the run.
 
 ## Where the frameworks differ
 
-|                           | pi                                                                       | LangGraph                                                         | OpenCode                                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| The call id               | `callId` of the second argument                                          | `toolCall.id` of the second argument                              | new id if the model retries on resume; key by invocation, tool name and explicit effect fields                                        |
-| The tool's `ctx`          | built per invocation and passed in `options.tools`                       | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                                                             |
-| Kept alive                | the whole turn (`ask`'s `ctx.stoppable`)                                 | the whole run (`ask`'s `ctx.stoppable`)                           | the whole run (`ask`'s `ctx.stoppable`)                                                                                               |
-| `ctx.suspendable`         | pauses the turn's scope; put concurrent long work in `ctx.working`       | pauses the run's scope; put concurrent long work in `ctx.working` | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly; sibling work needs `ctx.working` |
-| A call cut off by a crash | runs again, same id (`replay: 'safe'`); otherwise answered "interrupted" | runs again, same id, unless its result was stored                 | marked interrupted; model asked again with restart notice (model chooses whether to re-call)                                          |
-| A tool that throws        | an error result the model sees, a `TerminalError` included               | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                                                        |
-| Its span                  | `tool <name>`, what the tool does beside it                              | `tool <name>`, what the tool does beside it                       | `tool <name>`, what the tool does beside it                                                                                           |
+In all three, `ask` keeps the whole turn alive, and each tool call is a span `tool <name>`, with what the tool does
+beside it. A call cut off by a crash: [turns](turns.md#where-the-frameworks-differ).
+
+|                    | pi                                                                 | LangGraph                                                         | OpenCode                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| The call id        | `callId` of the second argument                                    | `toolCall.id` of the second argument                              | new id if the model retries on resume; key by invocation, tool name and explicit effect fields                                        |
+| The tool's `ctx`   | built per invocation and passed in `options.tools`                 | `sessionContext(config)` from the second argument                 | `plugins: (ctx) => [...]`                                                                                                             |
+| `ctx.suspendable`  | pauses the turn's scope; put concurrent long work in `ctx.working` | pauses the run's scope; put concurrent long work in `ctx.working` | pauses scope; resume asks the model again (may answer without re-calling); prefer awaiting directly; sibling work needs `ctx.working` |
+| A tool that throws | an error result the model sees, a `TerminalError` included         | `ToolNode`'s error message the model sees                         | an error result the model sees                                                                                                        |
 
 ## Exactly
 

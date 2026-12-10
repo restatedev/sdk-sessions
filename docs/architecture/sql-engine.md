@@ -6,10 +6,10 @@ what the process keeps between attempts.
 
 ## Two files
 
-| File            | Kept in                                                   | Holds                                  |
-| --------------- | --------------------------------------------------------- | -------------------------------------- |
-| `object.db`     | the storage engine's file `db`: 4 KiB pages, up to 10 GiB | the database                           |
-| `object.db-wal` | memory only, up to 256 MiB                                | a transaction's pages until it commits |
+| File            | Kept in                                        | Holds                                  |
+| --------------- | ---------------------------------------------- | -------------------------------------- |
+| `object.db`     | the storage engine's file `db`, of 4 KiB pages | the database                           |
+| `object.db-wal` | memory only, up to 256 MiB                     | a transaction's pages until it commits |
 
 ```mermaid
 flowchart TB

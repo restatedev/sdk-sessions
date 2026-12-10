@@ -47,8 +47,8 @@ await endpoint.listen(9081);
   `@restatedev/sessions` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
   the handler with a terminal error that says so. Import `restate` from `@restatedev/sessions` alone.
 - A handler that Restate runs again every inactivity timeout (a minute by default), each time logging the warning
-  below, waits with nothing keeping it alive: put the wait in `ctx.working` or `ctx.stoppable`. If Restate's inactivity
-  timeout is shorter, set `RESTATE_SESSIONS_HEARTBEAT` below half of it.
+  below, waits with nothing keeping it alive: put the wait in `ctx.working` or `ctx.stoppable`, and see the heartbeat
+  [below](#environment-variables).
 - A view that fails with "is gone" now and then held its snapshot while the handlers made two more checkpoints: keep
   views short ([views](../sessions/views.md)).
 - A statement that fails with "database or disk is full" found the database at its limit: delete rows, or a LangGraph
@@ -92,41 +92,25 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 
 ## Where the data lives
 
-- A key's database is stored in the object's Restate state, under keys that start with `v22/`. The handlers have no
-  other state.
-- A commit writes the pages it changed as an entry of a tail, then the head that points to it, and waits for Restate to
-  acknowledge the head's write. Now and then a commit folds the tail into a checkpoint, whose packs never change.
-- An invocation starts with only the database's head preloaded; a read that misses the page cache fetches the pages
-  from the object's state. The explicit recovery protocol keeps no journal: what an attempt read is not recorded for
-  the next.
-- **The page cache** keeps, per process, the pages read and written and each database's state as of its last head.
-  An attempt reads the stored head and fetches from Restate only the ranges the cache lacks. The cache keys include the
-  database's random id, so one process can serve several Restate clusters.
-- **The object store.** With `RESTATE_SQL_OBJECT_STORE` set, a database whose checkpoint packs in Restate pass
-  `RESTATE_SQL_L0_BYTES` moves them to the store at a checkpoint; Restate keeps the head, the tail and the manifests.
-  Credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database has moved
-  packs, every process that serves it needs the same URL. Give each Restate cluster its own path: a database deletes
-  the packs under its directory that its head does not need.
-- A checkpoint the store fails leaves the commit in the tail, in Restate. The next is tried at a later commit, at
-  longer intervals after each failure (up to one in 64), until the store answers again.
-
-[The storage engine](../architecture/storage-engine.md) has the layout in full.
+- A key's database is stored in the object's Restate state, under keys that start with `v22/`; a large one moves its
+  checkpoints to the object store ([the storage engine](../architecture/storage-engine.md) has the layout). The
+  handlers have no other state.
+- Object store credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database
+  has moved packs, every process that serves it needs the same `RESTATE_SQL_OBJECT_STORE`. Give each Restate cluster
+  its own path: a database deletes the packs under its directory that its head does not need.
+- The page cache's keys include each database's random id, so one process can serve several Restate clusters.
 
 ## Limits
 
 - A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-sessions`
-  ([getting started](../start/first-session.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the
-  package pins.
+  ([your first session object](../start/first-session.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2,
+  which the package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.
 - No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,
   `restate.service` or `restate.workflow`, and call it. A session object refuses the SDK's `restate.handlers.*`, and
-  the `state`, `enableLazyState` and `onJournalMismatchErrors` options (on a handler, the object or the endpoint's
-  default service options), when it is defined. An endpoint that serves one refuses a `journalValueCodecProvider`.
+  some of the SDK's options ([configuration](../reference/configuration.md#handler-object-and-endpoint-options)).
 - Each commit is one round trip to Restate. Group statements in a transaction.
-- A session that runs `PRAGMA`, `ATTACH`, `DETACH` or a `TEMP` statement is not kept for the key's next attempt in
-  the process: the next one opens the database afresh.
-- A database holds up to 10 GiB, according to the storage (sdk-shared-core); a statement past it fails with "database
-  or disk is full" as an SQL error.
+- A database's size and other limits: [configuration](../reference/configuration.md#limits).
 
 ## Exactly
 

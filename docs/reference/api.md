@@ -9,14 +9,14 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 
 ### Defining and serving session objects
 
-| Export                     | Signature / Shape                                                                          | Purpose                                                                                           |
-| -------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `sessionObject(def)`       | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | Define a keyed session object backed by per-key SQLite state and `EXPLICIT_RECOVERY`.             |
-| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | Append-only SQL DDL statement or async data migration step.                                       |
-| `serve(...services)`       | `Promise<number>`                                                                          | Serve definitions on `PORT` (default `9080`), filtering via `RESTATE_SERVE_ONLY`.                 |
-| `connect(options)`         | `{ url, name, services, ... }`                                                             | Connect out to a Restate server via `RESTATE_CONNECT_KEY`, filtering via `RESTATE_SERVE_ONLY`.    |
-| `served(services, names?)` | `Service[]`                                                                                | Validate (no `remote` handles), deduplicate, and filter services for custom `restate.endpoint()`. |
-| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | A typed handle for calling services in another deployment without importing their code.           |
+| Export                     | Signature / Shape                                                                          | Purpose                                                                                                             |
+| -------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `sessionObject(def)`       | `{ name, schema?: readonly Step[], handlers?, views?, description?, metadata?, options? }` | A session object: a database per key, handlers and views.                                                           |
+| `Step`                     | `string \| ((tx: DatabaseWriter) => Promise<void>)`                                        | A schema step: SQL, or a function of a transaction. Steps are only appended.                                        |
+| `serve(...services)`       | `Promise<number>`                                                                          | Serve on `PORT` (9080), honouring `RESTATE_SERVE_ONLY`.                                                             |
+| `connect(options)`         | `{ url, name, services, ... }`                                                             | Connect out to Restate (`RESTATE_CONNECT_KEY`), honouring `RESTATE_SERVE_ONLY`.                                     |
+| `served(services, names?)` | `Service[]`                                                                                | The services to bind to your own `restate.endpoint()`: each once, no `remote` handle, as `RESTATE_SERVE_ONLY` says. |
+| `remote`                   | `remote.service<T>(name)`, `remote.object<T>(name)`, `remote.workflow<T>(name)`            | A typed handle to a service another program serves.                                                                 |
 
 ### `SessionContext` (exclusive handlers) & `ViewContext` (concurrent views)
 
@@ -30,25 +30,25 @@ Re-exports `@restatedev/restate-sdk` (including `service`, `object`, `workflow`,
 | `ctx.db.execute(sql, params?)`       | Yes                  | No   | `Promise<void>` — standalone autocommitting statement.                                                                                                        |
 | `ctx.db.transaction<T>(body)`        | Yes                  | No   | `Promise<T>` — atomic SQL transaction receiving `tx: Transaction` (adds `tx.send`).                                                                           |
 | `ctx.rpc(...)`                       | Yes                  | Yes  | Typed `ctx.rpc(def, [key,] opts?).method(in)` or literal `ctx.rpc({ service, key?, handler, input?, idempotencyKey?, headers?, inputSerde?, outputSerde? })`. |
-| `ctx.send(...)`                      | Yes                  | No   | Immediate one-way send (`SendOptions` adds `delay?: Duration \| number`).                                                                                     |
-| `tx.send(...)`                       | Inside `transaction` | No   | Atomic outbox send committed in the same `AtomicGroup` as the transaction's SQL writes.                                                                       |
+| `ctx.send(...)`                      | Yes                  | No   | A one-way send, made at once (`SendOptions` adds `delay?: Duration \| number`).                                                                               |
+| `tx.send(...)`                       | Inside `transaction` | No   | A send made with the transaction's commit, never if it rolls back.                                                                                            |
 | `ctx.cancel(invocationId)`           | Yes                  | Yes  | `void` — request cancellation of an invocation by ID (malformed ID throws `TerminalError` 400).                                                               |
-| `ctx.working(fn)`                    | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — keep attempt alive via heartbeats.                                                                           |
-| `ctx.stoppable(fn)`                  | Yes                  | No   | `<T>(fn: (signal: AbortSignal) => T \| Promise<T>) => Promise<T>` — keep alive + abort signal on cancel/end.                                                  |
-| `ctx.suspendable(fn)`                | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — pause enclosing unpinned keep-alive scopes so Restate can suspend.                                           |
-| `ctx.span(name, fn)`                 | Yes                  | No   | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — nest calls, sends, commits, and child spans under a named UI span.                                  |
-| `ctx.invocation.storage`             | Yes                  | No   | `{ get<T>(k), set(k, v), clear(k), keys() }` — invocation-private JSON KV store.                                                                              |
-| `ctx.invocation.signal<T>(name)`     | Yes                  | No   | `{ readAt(index: number): Promise<T> }` — stateless 0-based indexed signal receiver.                                                                          |
+| `ctx.working(fn)`                    | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — keeps the attempt alive while `fn` runs.                                                                     |
+| `ctx.stoppable(fn)`                  | Yes                  | No   | `<T>(fn: (signal: AbortSignal) => T \| Promise<T>) => Promise<T>` — keeps it alive; the signal aborts at a cancellation or the attempt's end.                 |
+| `ctx.suspendable(fn)`                | Yes                  | No   | `<T>(fn: () => T \| Promise<T>) => Promise<T>` — pauses the scopes around it, so the invocation can suspend.                                                  |
+| `ctx.span(name, fn)`                 | Yes                  | No   | `<T>(name: string, fn: () => Promise<T>) => Promise<T>` — a span in Restate's UI, with what `fn` does under it.                                               |
+| `ctx.invocation.storage`             | Yes                  | No   | `{ get<T>(k), set(k, v), clear(k), keys() }` — JSON values of this invocation, kept across its attempts.                                                      |
+| `ctx.invocation.signal<T>(name)`     | Yes                  | No   | `{ readAt(index: number): Promise<T> }` — the signal's `index`th value.                                                                                       |
 | `ctx.invocation(id).signal<T>(name)` | Yes                  | No   | `{ resolve(payload?: T): Promise<void>, reject(reason: string \| TerminalError): Promise<void> }`.                                                            |
 
 ### Selected `@restatedev/sessions/internal` exports (tests & integrations)
 
-| Export                                                             | Purpose                                                                                      |
-| ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| `database(ctx.db, name)`                                           | Open a separate named SQLite database (`v22/db/<name>/...`) beside `ctx.db` on the same key. |
-| `invoke(def, handler, host, input?)`                               | Execute a handler or view attempt in-process without a Restate server (unit tests).          |
-| `Stop`, `AttemptHost`, `Store`, `AttemptDriver`, `AttemptShutDown` | Harness primitives for testing retry, cancellation, and view snapshot semantics.             |
-| `Schema`, `ensureSchemas`, `openScope`, `locateScopes`, `HEAD_KEY` | Low-level schema and scope hooks used by framework adapters.                                 |
+| Export                                                             | Purpose                                                                                                         |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `database(ctx.db, name)`                                           | Another database of the key, beside `ctx.db` ([the database](../sessions/database.md#a-database-beside-ctxdb)). |
+| `invoke(def, handler, host, input?)`                               | Run one attempt of a handler or view, without Restate ([testing](../applications/testing.md#without-restate)).  |
+| `Stop`, `AttemptHost`, `Store`, `AttemptDriver`, `AttemptShutDown` | What a test's attempt is built from.                                                                            |
+| `Schema`, `ensureSchemas`, `openScope`, `locateScopes`, `HEAD_KEY` | Schemas and scopes, for the integrations.                                                                       |
 
 ## `@restatedev/agents`
 

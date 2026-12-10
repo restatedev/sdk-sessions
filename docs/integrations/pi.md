@@ -114,16 +114,9 @@ model again. `ask(ctx, options, message, { requestId })` submits under
 (`ctx.request.id`), which is the same on every attempt. pi refuses an id that
 is empty or holds a lone surrogate or NUL with its `StorageRequestError`.
 
-- **In one attempt**, one id is one submission. A second `ask` under the same
-  id, the default included, gets the first's answer (or the first's error), and
-  its message is not stored. To ask again in one invocation, pass another
-  `requestId`.
-- **Across attempts**, the same id is the retry: a submission already answered
-  returns its answer without a model request, one in flight continues, and one
-  not yet made is made.
-- **Across invocations**, an id the conversation holds returns that
-  submission's answer, whichever invocation made it: an id of your own (an
-  order number, a client's message id) makes a message idempotent.
+One id is one turn in an attempt, the retry across attempts, and the same answer across invocations
+([turns](../agents/turns.md#what-a-turn-is)). In pi, a submission already answered returns its answer without a model
+request, one in flight continues, and one not yet made is made.
 
 A message under an id of the caller's, given with the message:
 
@@ -162,11 +155,7 @@ confirm: async (ctx, message: string) => {
 ```
 
 A crash in the second turn retries the invocation: the first `ask` returns
-its stored answer, and the second continues its run. The id must be the same
-on every attempt, as these are: an id made at random in the handler is not
-found by the retry, which then keeps the earlier run and submits the message
-again, so one message makes two turns, and a tool the model calls runs in
-each.
+its stored answer, and the second continues its run.
 
 Make the asks of a key one after the other (`await` each `ask` before the
 next): each `ask` opens its own Harness over the key's database, and pi does
@@ -301,18 +290,12 @@ const transfer = (ctx: restate.SessionContext) =>
   flight, or as the first stoppable call of an attempt that starts cancelled),
   it calls pi's `Conversation.abort()`, which stops a model request or tool in
   flight at once and stores pi's abort marks so the turn is not resumed later.
-  If an earlier `ctx.db` or `ctx.rpc` call in the handler takes an owed
-  cancellation (while suspended or between attempts), `ask` does not run, pi
-  stores no abort, and the next message finishes the run first
+  When an earlier call takes it instead, the next message finishes the run
   ([known limits](../agents/limits.md#pi)). A tool that ignores `context.abortSignal`
   runs to its end first. The invocation ends with `CancelledError`. When pi
   stored the abort, the history holds the message with no reply, and the next
   message's first model request holds the cancelled message before the new one.
-- **A run left by a killed invocation** (killed and never retried): pi finishes
-  that run when the next message is submitted, running any `replay: 'safe'`
-  tool call under the same call id, and then answers the next message. Because
-  the tool's idempotency key is `${ctx.key}:${callId}`, the callee still runs
-  once.
+- **A run left by a killed invocation** finishes on the next message ([known limits](../agents/limits.md#pi)).
 
 [Turns](../agents/turns.md) compares these outcomes with LangGraph.
 

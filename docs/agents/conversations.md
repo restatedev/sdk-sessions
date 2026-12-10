@@ -72,7 +72,7 @@ conversation holds the rest.
   ([limits](limits.md#langgraph)).
 - **OpenCode** makes one more model request on a session's first turn, to title it; it has no span.
 
-A key's database holds up to 10 GiB ([operations](../applications/operations.md#limits)).
+A key's database holds up to 10 GiB ([limits](../reference/configuration.md#limits)).
 
 ## Ids
 

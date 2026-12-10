@@ -120,5 +120,5 @@ sequenceDiagram
 
 - [T-2, T-3, T-6 to T-9](../semantics.md#turns): turn and history rules.
 - [A-32](../semantics.md#authors-and-model-providers): what the package assumes of you.
-- [A-1](../semantics.md#restate), [S-25](../semantics.md#suspension): one exclusive invocation per key, also while it
-  is suspended.
+- [A-1](../semantics.md#restate): one exclusive invocation per key at a time; [S-25](../semantics.md#suspension): when
+  an invocation suspends.
