@@ -1,4 +1,4 @@
-// docs/sessions/testing.md: a session object's handler, run attempt by attempt
+// docs/applications/testing.md: a session object's handler, run attempt by attempt
 // without Restate, over its state in memory.
 // #region imports
 import type * as restate from '@restatedev/sessions';

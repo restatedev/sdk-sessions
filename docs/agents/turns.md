@@ -21,8 +21,8 @@ answers it, then returns the answer's text.
   invocation, pass another `requestId`. Across attempts the same id is the
   retry. Across invocations an id the conversation holds returns that turn's
   answer, so an id of the caller's own makes a message idempotent
-  ([pi](pi.md#the-request-id), [LangGraph](langgraph.md#the-request-id) and
-  [OpenCode](opencode.md#the-request-id) have the three scopes and an example
+  ([pi](../integrations/pi.md#the-request-id), [LangGraph](../integrations/langgraph.md#the-request-id) and
+  [OpenCode](../integrations/opencode.md#the-request-id) have the three scopes and an example
   with two turns). The id must be the same
   on every attempt: one made at random in the handler makes the retry a second
   turn of the same message.
@@ -30,15 +30,15 @@ answers it, then returns the answer's text.
   time, so a second message waits until the first turn has ended, its retries
   included. A view runs beside it. Inside an invocation, await each `ask`
   before the next: pi does not support two writing Harnesses on one storage at
-  once ([pi](pi.md#the-request-id)), LangGraph runs two asks made at once
-  on one thread as two runs at once ([LangGraph](langgraph.md#the-request-id)),
+  once ([pi](../integrations/pi.md#the-request-id)), LangGraph runs two asks made at once
+  on one thread as two runs at once ([LangGraph](../integrations/langgraph.md#the-request-id)),
   and OpenCode boots two hosts against one database
-  ([OpenCode](opencode.md#the-request-id)).
+  ([OpenCode](../integrations/opencode.md#the-request-id)).
 - **One conversation per key.** pi's root conversation, LangGraph's thread
   (`thread`, default `main`), OpenCode's session (`ses_main` in the key's
   `opencode` database). A turn finds earlier turns as the framework
   stored them; in pi also the agent the conversation was created with
-  ([pi](pi.md#the-agent-of-a-conversation)). For two conversations, use two
+  ([pi](../integrations/pi.md#the-agent-of-a-conversation)). For two conversations, use two
   keys.
 
 A handler that reads the key, pi's and OpenCode's `history` included, waits while a turn
@@ -196,7 +196,7 @@ requested again, and `books` runs once ([tools](tools.md)). In OpenCode,
 attempt 2 marks the cut-off tool call interrupted and makes one model request
 after the resume; whether the model calls `books` again (reaching the same
 callee invocation through the explicit effect-field key) or answers without
-knowing the tool's result is the model's choice ([OpenCode](opencode.md#tools)).
+knowing the tool's result is the model's choice ([OpenCode](../integrations/opencode.md#tools)).
 
 ## Exactly
 

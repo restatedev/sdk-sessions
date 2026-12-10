@@ -3,11 +3,11 @@
 // JavaScript), checked (publint, and Are the Types Wrong?), then installed
 // with npm into a new project with pi's harness. Every tarball carries the
 // licence. A database opens through the addon, a handler runs attempt by
-// attempt as docs/sessions/testing.md shows, `@restatedev/agents/pi` with a pi tool
+// attempt as docs/applications/testing.md shows, `@restatedev/agents/pi` with a pi tool
 // (`defineTool`, its parameters from pi-schema) loads and type-checks in a
 // session object, `@restatedev/agents/langgraph` fails naming the package it
 // lacks, and the install is weighed. LangGraph's packages, installed next as
-// docs/agents/langgraph.md names them, let LangGraph with a tool load and
+// docs/integrations/langgraph.md names them, let LangGraph with a tool load and
 // type-check in a session object too. Then the tutorial
 // (packages/template) as a reader copies it, installed with npm from the
 // same tarballs: its lessons type-check, and lesson 1 serves and answers
@@ -104,7 +104,7 @@ run('npm', ['install', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: ap
 
 // A database opens through the addon, and the pi integration loads in a
 // session object, from the package's JavaScript: `ask`, `messages`, `openStorage`
-// and `spans` with a tool, as docs/agents/pi.md configures it.
+// and `spans` with a tool, as docs/integrations/pi.md configures it.
 writeFileSync(
   join(app, 'agent.ts'),
   `import * as restate from '@restatedev/sessions';
@@ -162,7 +162,7 @@ export const notTools = (ctx: restate.SessionContext) => ask(ctx, { models: crea
 );
 run(process.execPath, ['agent.ts'], { cwd: app });
 
-// docs/sessions/testing.md, from the published package: a handler's
+// docs/applications/testing.md, from the published package: a handler's
 // attempts over its state in a Map, through `@restatedev/sessions/internal`.
 writeFileSync(
   join(app, 'attempts.ts'),
@@ -257,7 +257,7 @@ for (const name of ['@restatedev/sessions', `@restatedev/sessions-${platform()}`
   console.log(`  ${name}: ${mb(size(join(app, 'node_modules', name)))} (packed ${mb(statSync(tarball(name)).size)})`);
 }
 
-// LangGraph's packages, as docs/agents/langgraph.md installs them, at the versions this repository tests (and zod,
+// LangGraph's packages, as docs/integrations/langgraph.md installs them, at the versions this repository tests (and zod,
 // for a tool's schema): LangGraph with a tool loads in a session object and type-checks.
 const langgraph = ['@langchain/langgraph', '@langchain/langgraph-checkpoint', '@langchain/core', 'zod'];
 run(

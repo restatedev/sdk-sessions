@@ -100,7 +100,7 @@ turn.
 option applies when a key's first `ask` creates the conversation; deploying
 with another model or other instructions does not change keys that have
 chatted. Today: open pi's Harness on `openStorage(ctx.db)` and call `configure`
-on the root ([pi](pi.md#the-agent-of-a-conversation)).
+on the root ([pi](../integrations/pi.md#the-agent-of-a-conversation)).
 
 ## LangGraph
 
@@ -180,7 +180,7 @@ already happened. While a tool pauses `ask`'s `ctx.stoppable` scope in
 `ctx.suspendable`, concurrent sibling tools' own work is also not kept alive
 unless wrapped in `ctx.working`. Today: await `ctx.rpc` directly to hold the
 process rather than in `ctx.suspendable`, unless an answer that may not know the
-tool's result is acceptable ([OpenCode](opencode.md#tools)).
+tool's result is acceptable ([OpenCode](../integrations/opencode.md#tools)).
 
 **A refused turn's user message stays in the session unanswered** (T-42, A-55).
 When a model request is refused (such as a 400) and `ask` rejects with

@@ -4,7 +4,7 @@
  * another session object, `books`.
  *
  *   OPENAI_API_KEY=… node basic/opencode.ts
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/opencode_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/opencode_teller/alice/history    # reads the session without resuming a cut-off turn

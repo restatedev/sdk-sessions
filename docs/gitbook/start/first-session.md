@@ -90,6 +90,6 @@ When `POST /notes/alice/add` arrived:
 3. Your `add` handler ran `INSERT OR IGNORE`, which checkpointed the dirty 4 KiB page from the in-RAM WAL, zstd-compressed it into a tail entry, and committed it atomically with the updated `v22/head`.
 4. The handler returned; the native addon parked the warm SQL engine in the process-local page cache so the next request for `alice` skips schema re-parsing.
 
-Next, let's put an AI agent inside a session object in [Your first agent turn](first-agent.md).
+Next, let's put an AI agent inside a session object in [Your first agent turn](../../start/first-agent.md).
 
 [Upstream quickstart](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/getting-started.md) · [Session object definition](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/src/object.ts)

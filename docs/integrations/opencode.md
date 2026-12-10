@@ -28,7 +28,7 @@ npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @openco
 `@restatedev/agents`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../getting-started.md#run-it)).
+([run it](../start/first-session.md#run-it)).
 
 ## The model's key
 
@@ -225,7 +225,7 @@ const transfer = (ctx: restate.SessionContext): Plugin.Plugin => ({
   landed). Prefer awaiting `ctx.rpc` directly rather than in `ctx.suspendable`, unless an answer that may not know the
   tool's result is acceptable (and while the run's scope is paused, any concurrent sibling tool's own work must be
   wrapped in `ctx.working` to stay alive).
-- **Stopping.** OpenCode hands `{ signal }` as the second argument of `execute` ([tools](tools.md#stopping)). Pass it to
+- **Stopping.** OpenCode hands `{ signal }` as the second argument of `execute` ([tools](../agents/tools.md#stopping)). Pass it to
   long work such as `fetch`. A tool that reads `signal` stops at once; a tool that ignores `signal` is left running in
   the process after OpenCode's interrupt grace window (about 5 s), when the turn ends cancelled.
 
@@ -288,7 +288,7 @@ Observed under `strace` on Linux, OpenCode 2.4.5's runtime still performs these 
   `ctx.request.id` (such as a caller-supplied transfer or order id) or an idempotency check of its own at the callee,
   and handlers that must not leave a cancelled turn behind should keep `ask` first.
 
-[Turns](turns.md) compares these outcomes with pi and LangGraph.
+[Turns](../agents/turns.md) compares these outcomes with pi and LangGraph.
 
 ## Exports and options
 

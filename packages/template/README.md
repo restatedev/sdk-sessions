@@ -37,7 +37,7 @@ curl localhost:8080/wallet/alice/hello
 ```
 
 Restate runs from the runtime's session objects image
-([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/getting-started.md#run-it)).
+([getting started](https://github.com/restatedev/sdk-sessions/blob/main/docs/start/first-session.md#run-it)).
 It runs in Docker, so it reaches the lesson at `host.docker.internal`.
 
 To move on, stop the lesson, start the next one, and run the `register`

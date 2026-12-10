@@ -13,7 +13,7 @@ npm install @restatedev/sessions
 ```
 
 The package comes with its native addon, built for Linux on x64 and on arm64 (both glibc 2.35 or later) and for macOS
-on arm64. On another machine, run the program from [`packages/examples`](../packages/examples/README.md) instead, in a
+on arm64. On another machine, run the program from [`packages/examples`](../../packages/examples/README.md) instead, in a
 checkout of this repository, after `pnpm install && pnpm build`.
 
 ## Write a session object
@@ -85,23 +85,23 @@ Without the CLI, register through Restate's admin API:
 ## When something goes wrong
 
 - If the process dies while `add` runs, Restate runs `add` again from its first line, against what the database holds.
-  The insert committed before the crash stays, so this `add` can store a note twice. [Retries](sessions/retries.md) shows
+  The insert committed before the crash stays, so this `add` can store a note twice. [Retries](../sessions/retries.md) shows
   how to make a handler safe to run again.
 - A statement the database rejects (SQL with an error) fails the request with a `TerminalError`, which Restate does not retry.
-  See [the database](sessions/database.md#errors).
+  See [the database](../sessions/database.md#errors).
 - A Restate without the explicit recovery protocol (any release so far) cannot run a
   session object: registering the service fails with "the Restate server is too old", and an invocation of another
   protocol is answered with an HTTP 415.
 
 ## Next
 
-- [Concepts](concepts.md): the object, the key, the database, handlers, views and attempts.
-- [The tutorial](../packages/template/README.md): a wallet built one idea per file.
-- [The map](README.md) of these pages.
+- [Concepts](mental-model.md): the object, the key, the database, handlers, views and attempts.
+- [The tutorial](../../packages/template/README.md): a wallet built one idea per file.
+- [The map](../README.md) of these pages.
 
 ## Exactly
 
-- [S-4](semantics.md#attempts): a handler is exclusive per key, a view is shared.
-- [S-1](semantics.md#attempts): every attempt runs the function from its first line.
-- [S-34](semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
-- [S-38](semantics.md#how-an-attempt-ends): another protocol is answered 415.
+- [S-4](../semantics.md#attempts): a handler is exclusive per key, a view is shared.
+- [S-1](../semantics.md#attempts): every attempt runs the function from its first line.
+- [S-34](../semantics.md#how-an-attempt-ends): an SQL error becomes a `TerminalError`.
+- [S-38](../semantics.md#how-an-attempt-ends): another protocol is answered 415.

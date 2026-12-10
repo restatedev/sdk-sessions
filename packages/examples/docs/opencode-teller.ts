@@ -1,9 +1,9 @@
 /**
  * OpenCode on a session object: a tool-calling agent whose `transfer` tool
- * moves money through `books`. docs/agents/opencode.md.
+ * moves money through `books`. docs/integrations/opencode.md.
  *
  *   OPENAI_API_KEY=… node docs/opencode-teller.ts
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/opencode_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/opencode_teller/alice/confirm --json '"Please move 3 from account 2 to account 1"'

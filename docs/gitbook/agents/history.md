@@ -90,6 +90,6 @@ Across all three frameworks, follow three simple guidelines for production apps:
 - **Keep compliance and billing records in your own SQL tables.** Write an explicit `audit_events` table via `sessionObject({ schema })` (or send events to an audit service via `tx.send`) so compaction or `deleteThread` can never erase legally required records.
 - **Reconcile unfinished turns explicitly.** If a turn fails terminally, is cancelled, or is killed, its stored framework history may end with an unanswered user prompt or an error tool result. Pair history reads with invocation outcome or your application's turn table to render clear status badges in the UI.
 
-Now let's compare all three integrations head-to-head and examine each one in detail in [Choose an integration](../integrations/overview.md).
+Now let's compare all three integrations head-to-head and examine each one in detail in [Choose an integration](../../integrations/overview.md).
 
 [pi limits & compaction](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/limits.md#pi) · [LangGraph history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/langgraph.md#history-in-a-view) · [Checkpointer source](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/src/langgraph/checkpointer.ts) · [OpenCode history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/opencode.md#history)

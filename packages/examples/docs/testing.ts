@@ -1,5 +1,5 @@
 /**
- * docs/sessions/testing.md: the session object that testing.test.ts tests.
+ * docs/applications/testing.md: the session object that testing.test.ts tests.
  * It is exported and not served, so that a test can import it.
  */
 import * as restate from '@restatedev/sessions';

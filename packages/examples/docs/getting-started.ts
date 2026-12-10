@@ -1,5 +1,5 @@
 /**
- * docs/getting-started.md: a session object that keeps notes per key.
+ * docs/start/first-session.md: a session object that keeps notes per key.
  *
  *   node docs/getting-started.ts
  */

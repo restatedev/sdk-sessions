@@ -5,7 +5,7 @@
  * cut-off tool call again under the same id.
  *
  *   OPENAI_API_KEY=… node basic/langgraph.ts   # LangChain's OpenAI model reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/langgraph_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/langgraph_teller/alice/history    # a view: reads the thread as stored, beside a running turn

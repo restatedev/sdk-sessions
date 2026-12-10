@@ -3,7 +3,7 @@
  * Restate with the object's state. No database to run.
  *
  *   node basic/notes.ts
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/notes/alice/add --json '"Buy milk"'
  *   curl localhost:8080/notes/alice/list

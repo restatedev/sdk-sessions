@@ -126,7 +126,7 @@ sequenceDiagram
   actions. Values are read and written as JSON, whatever the handler's `serde` option.
 - Every attempt of the invocation finds it. Another invocation, of the same key or not, does not, and it ends with the
   invocation. It is not part of the key's database.
-- A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](testing.md)), its
+- A view has no `ctx.invocation`. On an attempt not served by Restate (a test's host, see [testing](../applications/testing.md)), its
   calls throw a `TerminalError`.
 
 ## Exactly

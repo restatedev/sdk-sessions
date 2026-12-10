@@ -105,7 +105,7 @@ The same invocation as a waterfall, showing the backoff between attempts:
 
 ## pi on a session object
 
-Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([pi](docs/agents/pi.md#install)):
+Install `@restatedev/agents` with `@restatedev/sessions` and pi's packages ([pi](docs/integrations/pi.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @earendil-works/pi-durable@~1.8.0 @earendil-works/pi-ai@~1.8.0 @earendil-works/chord@~1.8.0
@@ -130,7 +130,7 @@ request, runs two tools at once, and makes a last request:
 ## LangGraph on a session object
 
 Install `@restatedev/agents` with `@restatedev/sessions` and LangGraph's packages
-([LangGraph](docs/agents/langgraph.md#install)):
+([LangGraph](docs/integrations/langgraph.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @langchain/langgraph@^1.7.3 @langchain/langgraph-checkpoint@^1.2.2 @langchain/core@^1.4.0
@@ -172,7 +172,7 @@ commits of each step. Here the same turn as above, on LangGraph:
 ## OpenCode on a session object
 
 Install `@restatedev/agents` with `@restatedev/sessions` and OpenCode's packages, at exactly these versions
-([OpenCode](docs/agents/opencode.md#install)):
+([OpenCode](docs/integrations/opencode.md#install)):
 
 ```sh
 npm install @restatedev/agents @restatedev/sessions @opencode/core@2.4.5 @opencode/plugin@2.4.5 @opencode/server@2.4.5 effect@4.1.0 zod
@@ -212,15 +212,15 @@ discovery turned off, and records each model step and tool call as a span in Res
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): a map of the documentation, organized by question.
-- [Getting started](docs/getting-started.md), then [concepts](docs/concepts.md) for the model on one page.
+- [Getting started](docs/start/first-session.md), then [concepts](docs/start/mental-model.md) for the model on one page.
 - [The tutorial](packages/template/README.md): builds a wallet one idea per file, from a session object with one
   handler to a pi assistant.
 - Session objects: [the database](docs/sessions/database.md), [retries](docs/sessions/retries.md),
   [calls and sends](docs/sessions/calls-and-sends.md), [long work](docs/sessions/long-work.md),
   [cancellation](docs/sessions/cancellation.md), [views](docs/sessions/views.md),
-  [operations](docs/sessions/operations.md), [testing](docs/sessions/testing.md).
-- Agents: [overview](docs/agents/README.md), [pi](docs/agents/pi.md),
-  [LangGraph](docs/agents/langgraph.md), [OpenCode](docs/agents/opencode.md), [turns](docs/agents/turns.md),
+  [operations](docs/applications/operations.md), [testing](docs/applications/testing.md).
+- Agents: [overview](docs/agents/README.md), [pi](docs/integrations/pi.md),
+  [LangGraph](docs/integrations/langgraph.md), [OpenCode](docs/integrations/opencode.md), [turns](docs/agents/turns.md),
   [tools](docs/agents/tools.md), [limits](docs/agents/limits.md).
 - [The specification](docs/semantics.md): every rule for handlers, views, and turns, with the tests that cover them.
 - Package references: [`@restatedev/sessions`](packages/sessions/README.md), its

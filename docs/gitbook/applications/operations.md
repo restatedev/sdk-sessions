@@ -101,6 +101,6 @@ In Restate's Admin UI (`http://localhost:9070`), every invocation shows:
 - **Size `RESTATE_SQL_CACHE_MEMORY` for your working set:** That budget covers not only immutable pages, but also kept `NamespaceCache` owners and parked **`WarmEngine`** instances (each parked warm engine weighs `4 MiB + 16 × schema_bytes` and avoids re-parsing SQLite schemas across invocations).
 - **Avoid redundant `PRAGMA` / `TEMP` statements in hot handlers:** Any session that executes `PRAGMA`, `ATTACH`, `DETACH`, or `TEMP` is marked non-reusable and cannot park as a `WarmEngine` when the attempt ends.
 
-See [Configuration and limits](../reference/configuration.md) for the complete table of environment variables and hard limits, and next learn how to build fast deterministic tests in [Testing sessions and turns](testing.md).
+See [Configuration and limits](../../reference/configuration.md) for the complete table of environment variables and hard limits, and next learn how to build fast deterministic tests in [Testing sessions and turns](testing.md).
 
 [Explicit recovery design](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/docs/explicit-recovery.md) · [Native addon & cache](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/sessions/native/README.md) · [Upstream operations](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/operations.md)

@@ -50,7 +50,7 @@ line starting with `@restatedev/sessions:`:
   logs nothing, whatever the handler throws afterwards;
 - a warning for a handler's attempt that Restate ended after hearing nothing from it for its inactivity timeout, with
   nothing keeping it alive and nothing of Restate's to wait for: Restate runs the handler again at once, and would
-  without end ([long work](long-work.md#what-keeps-an-attempt-alive)). A suspension, a SIGTERM, a cancellation, a kill
+  without end ([long work](../sessions/long-work.md#what-keeps-an-attempt-alive)). A suspension, a SIGTERM, a cancellation, a kill
   or a pause logs no such line;
 - a warning for an attempt the VM failed (a protocol failure), with its message;
 - a warning for a request refused with 401 (its signature does not verify; the line names the path) or 415;
@@ -63,17 +63,17 @@ is.
 
 ## Environment variables
 
-| Variable                     | Default                             | What it does                                                                                     |
-| ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `PORT`                       | `9080`                              | The port of `restate.serve`.                                                                     |
-| `RESTATE_SERVE_ONLY`         | every service                       | The services to serve, by name, separated by commas.                                             |
-| `RESTATE_SESSIONS_HEARTBEAT` | ⅓ of `inactivityTimeout`, else 20 s | The heartbeat interval in milliseconds ([long work](long-work.md)), read when an attempt starts. |
-| `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                            |
-| `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.               |
-| `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                 |
-| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file.                                                                           |
-| `RESTATE_SQL_OBJECT_STORE`   | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                               |
-| `RESTATE_SQL_L0_BYTES`       | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                |
+| Variable                     | Default                             | What it does                                                                                                 |
+| ---------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `PORT`                       | `9080`                              | The port of `restate.serve`.                                                                                 |
+| `RESTATE_SERVE_ONLY`         | every service                       | The services to serve, by name, separated by commas.                                                         |
+| `RESTATE_SESSIONS_HEARTBEAT` | ⅓ of `inactivityTimeout`, else 20 s | The heartbeat interval in milliseconds ([long work](../sessions/long-work.md)), read when an attempt starts. |
+| `RESTATE_SQL_CACHE`          | on                                  | `off`, `0`, `false` or `no` turns the page cache off.                                                        |
+| `RESTATE_SQL_CACHE_MEMORY`   | `256MiB`                            | The page cache's memory; it also bounds the database states and idle engines kept.                           |
+| `RESTATE_SQL_CACHE_DISK`     | `1GiB`                              | The page cache's disk file size.                                                                             |
+| `RESTATE_SQL_CACHE_FILE`     | a temporary file, removed once open | The page cache's file.                                                                                       |
+| `RESTATE_SQL_OBJECT_STORE`   | none                                | A URL (`s3://`, `gs://`, `az://`, `file:///`) for large databases.                                           |
+| `RESTATE_SQL_L0_BYTES`       | `4MiB`                              | How much of a database's checkpoints stays in Restate before moving to the store.                            |
 
 Sizes are bytes, or a number with `KiB`, `MiB` or `GiB`. The `RESTATE_SQL_` variables are read once per process, at
 the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's inactivity timeout.
@@ -99,7 +99,7 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 ## Limits
 
 - A Restate with the explicit recovery protocol: the image `ghcr.io/restatedev/restate:1.8.2-sessions`
-  ([getting started](../getting-started.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the
+  ([getting started](../start/first-session.md#run-it)); Node 24 or later; `@restatedev/restate-sdk` 1.18.2, which the
   package pins.
 - One writer per key: handlers run one at a time per key, and views beside them.
 - No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,

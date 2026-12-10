@@ -5,7 +5,7 @@ LangGraph and OpenCode — each with its storage in the key's database. This pag
 layers a turn passes through and who owns each, so you can tell where a
 behaviour comes from and which part to use.
 
-A turn in each, from the [pi](pi.md), [LangGraph](langgraph.md) and [OpenCode](opencode.md) pages:
+A turn in each, from the [pi](../integrations/pi.md), [LangGraph](../integrations/langgraph.md) and [OpenCode](../integrations/opencode.md) pages:
 
 <!-- from: packages/examples/docs/pi-teller.ts#chat -->
 
@@ -56,7 +56,7 @@ anything beyond one turn.
 **`@restatedev/sessions`** gives each key its own SQLite database (`ctx.db`)
 and runs handlers without replay: a retried attempt runs from its first line
 against what the database holds
-([concepts](../concepts.md#invocation-and-attempt)). It gives the request id,
+([concepts](../start/mental-model.md#invocation-and-attempt)). It gives the request id,
 the scopes that keep an attempt alive or let it suspend
 ([long work](../sessions/long-work.md)), and cancellation
 ([cancellation](../sessions/cancellation.md)).
@@ -77,7 +77,7 @@ deduplicates calls by idempotency key.
 
 ## Pages
 
-- [pi](pi.md), [LangGraph](langgraph.md), [OpenCode](opencode.md): install, configure, a turn,
+- [pi](../integrations/pi.md), [LangGraph](../integrations/langgraph.md), [OpenCode](../integrations/opencode.md): install, configure, a turn,
   history, tools, exports.
 - [Turns](turns.md): what a turn is, how it ends, and where the frameworks differ.
 - [Tools](tools.md): the idempotency key, long work, waiting on a service,

@@ -32,7 +32,7 @@ are not needed: each integration's framework is an optional peer of
 `@restatedev/agents`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../getting-started.md#run-it)).
+([run it](../start/first-session.md#run-it)).
 
 ## The model's key
 
@@ -101,7 +101,7 @@ Checkpoints go to `ctx.db`, in tables `langgraph_checkpoints` and
 `langgraph_writes`. Tables are created on first write in a handler. Every
 checkpoint is kept, with its full state at each step; call
 `new SqlCheckpointSaver(ctx.db).deleteThread(threadId)` to drop a thread
-([limits](limits.md#langgraph)).
+([limits](../agents/limits.md#langgraph)).
 
 ## A turn
 
@@ -147,7 +147,7 @@ the earlier attempt instead of putting it in again.
   its answer without a model request, and the run of the thread's last
   message, cut off, is resumed. `ask` tells a turn by its human message: a
   graph whose node adds a human message during the run is not resumed
-  after a crash ([limits](limits.md#langgraph)).
+  after a crash ([limits](../agents/limits.md#langgraph)).
 - **Across invocations**, an id the thread holds returns the answer of that
   message's run, whichever invocation asked it: an id of your own (an order
   number, a client's message id) makes a message idempotent. The run of the
@@ -156,7 +156,7 @@ the earlier attempt instead of putting it in again.
   But once another message followed a run that never ended (cancelled, or
   left by an invocation never retried), `ask` under its id returns the last
   message before the next one, which is no answer: the message itself, or
-  the error answer to its cut-off tool call ([limits](limits.md#langgraph)).
+  the error answer to its cut-off tool call ([limits](../agents/limits.md#langgraph)).
 
 A message under an id of the caller's, given with the message:
 
@@ -252,7 +252,7 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
   can suspend on a wait. While one tool waits in `ctx.suspendable`, another
   tool running at the same time is not kept alive by the run's scope: wrap a
   tool's own long work in `ctx.working` if it may run beside a suspending tool.
-  [Tools](tools.md) has the details.
+  [Tools](../agents/tools.md) has the details.
 
 ## When things go wrong
 
@@ -278,7 +278,7 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
   attempt fails, Restate retries the invocation as its retry policy says, and
   the retry resumes the run. The provider's message is on the model request's
   span. pi ends a turn on any model error after its own retries
-  ([limits](limits.md)).
+  ([limits](../agents/limits.md)).
 - **The invocation is cancelled.** The run rejects at once and the
   invocation ends with `CancelledError`; the spans of the model request or
   the tool call it stopped, and of its node, end as `aborted`. During a
@@ -299,7 +299,7 @@ when it started ([views](../sessions/views.md#what-a-view-sees)).
   call. The answer says nothing of what the tool had done: a call it made
   may have completed.
 
-[Turns](turns.md) compares these outcomes with pi.
+[Turns](../agents/turns.md) compares these outcomes with pi.
 
 ## Exports
 

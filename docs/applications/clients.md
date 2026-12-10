@@ -71,7 +71,7 @@ sequenceDiagram
 How you populate that view depends on your framework:
 
 - **LangGraph:** `messages(ctx.db, thread)` works directly inside a `view`. Every superstep commits synchronously (`durability: 'sync'`), so polling the view immediately reveals new tool requests and completed tool results as they land.
-- **pi and OpenCode:** `messages(ctx, options)` requires an exclusive handler (because opening their stores runs migrations), so it queues behind an active `chat`. To expose mid-turn progress to a browser, write milestones (for example, inside your tool functions or before/after sub-steps) to a dedicated application table in `ctx.db` and read that table from a `view`. _(Remember the [stopping caveat](../agents/steering.md#critical-trap-do-not-put-a-db-write-before-ask-in-pi-or-opencode): avoid writing to `ctx.db` *before* `ask` if suspended pi/OpenCode turns must receive owed cancellations directly.)_
+- **pi and OpenCode:** `messages(ctx, options)` requires an exclusive handler (because opening their stores runs migrations), so it queues behind an active `chat`. To expose mid-turn progress to a browser, write milestones (for example, inside your tool functions or before/after sub-steps) to a dedicated application table in `ctx.db` and read that table from a `view`. _(Remember the [stopping caveat](../gitbook/agents/steering.md#critical-trap-do-not-put-a-db-write-before-ask-in-pi-or-opencode): avoid writing to `ctx.db` *before* `ask` if suspended pi/OpenCode turns must receive owed cancellations directly.)_
 
 ## Security and authorization boundaries
 
@@ -82,6 +82,6 @@ Never expose Restate ingress (`:8080`) or Admin API (`:9070`) directly to untrus
 3. **Sanitize history payloads.** Project native framework records (`Message`, `BaseMessage`, `OpenCodeMessage`) into a strict UI DTO — strip internal system prompts, raw stack traces, secret tool metadata, or tool arguments not meant for end users.
 4. **Always reconcile final status from the invocation outcome.** An empty answer column in a progress table cannot distinguish _"still running"_ from _"failed terminally"_ or _"cancelled"_. Pair view snapshots with `/attach` or `/output` (or Restate Admin API status) to report definitive turn status.
 
-Next, learn how to deploy, tune, monitor, and debug session objects in production in [Operating sessions and agents](operations.md).
+Next, learn how to deploy, tune, monitor, and debug session objects in production in [Operating sessions and agents](../gitbook/applications/operations.md).
 
 [Current turn client pattern](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/turns.md#what-a-turn-is) · [View snapshots](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/views.md) · [Stop & progress example](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/examples/docs/turns-stop.ts)

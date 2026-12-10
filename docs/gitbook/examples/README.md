@@ -11,4 +11,4 @@ All examples below are complete, Node 24-runnable TypeScript programs verified a
 | [opencode-teller.ts](opencode-teller.ts)   | OpenCode embedded host with custom `plugin.tool.transform` domain tool and effect-keyed RPC          |
 | [approval.ts](approval.ts)                 | Human-in-the-loop approval workflow using shared handlers and `ctx.suspendable`                      |
 
-Run any file with Node 24 and a protocol-enabled Restate server as shown in [Your first session object](../start/first-session.md) and [Your first agent turn](../start/first-agent.md).
+Run any file with Node 24 and a protocol-enabled Restate server as shown in [Your first session object](../start/first-session.md) and [Your first agent turn](../../start/first-agent.md).

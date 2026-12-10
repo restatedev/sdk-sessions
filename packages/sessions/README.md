@@ -682,7 +682,7 @@ the others (`node serve.ts` in [`packages/e2e/`](../e2e), or
 ```sh
 pnpm install && pnpm build   # from the repository root
 cd packages/e2e && node serve.ts ledger shop                       # the ledger and the shop, on port 9080
-# Restate, in another terminal: its image, as docs/getting-started.md says
+# Restate, in another terminal: its image, as docs/start/first-session.md says
 npx @restatedev/restate -y deployments register http://host.docker.internal:9080
 curl localhost:8080/Ledger/bank/init --json '[8, 1000]'
 curl localhost:8080/Warehouse/apple/restock --json '{"id": "first", "qty": 10}'   # orders need stock
@@ -750,7 +750,7 @@ storage in the session's database.
 
 To test a session object of your own, run its handler attempt by attempt
 with `invoke` of `@restatedev/sessions/internal` over its state in a `Map`,
-as [testing](../../docs/sessions/testing.md) shows. Inside this repository,
+as [testing](../../docs/applications/testing.md) shows. Inside this repository,
 [`test/support.ts`](test/support.ts) has richer hosts, through crashes and
 fencing, which `@restatedev/agents`'s tests use too; it is not part of the
 published package.

@@ -29,18 +29,18 @@ flowchart TB
 
 ## How to read this book
 
-| If you want to...                                                       | Start here                                                                                                                                    |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Grasp the core execution model in five minutes                          | [The mental model](start/mental-model.md)                                                                                                     |
-| Run a working SQL-backed session object locally                         | [Your first session object](start/first-session.md)                                                                                           |
-| Run a durable AI agent turn and watch it survive retries                | [Your first agent turn](start/first-agent.md)                                                                                                 |
-| Master transactions, atomic outbox sends, and idempotency               | [Transactions and retry safety](sessions/transactions.md) and [Calls, sends, and commit](sessions/communication.md)                           |
-| Understand heartbeats, cancellation, suspension, and signals            | [Long work, cancellation, and suspension](sessions/long-work.md) and [Invocation storage and signals](sessions/signals.md)                    |
-| Understand how agent turns recover across crashes, kills, and approvals | [Turns and recovery](agents/turns.md) and [Approvals and long waits](agents/signals.md)                                                       |
-| Compare pi, LangGraph, and OpenCode side by side                        | [Choose an integration](integrations/overview.md)                                                                                             |
-| Put sessions and agents into production and test them thoroughly        | [Operating sessions and agents](applications/operations.md) and [Testing sessions and turns](applications/testing.md)                         |
-| Learn how the VM, tiered storage, and embedded SQL engine work inside   | [The explicit recovery protocol and VM](architecture/explicit-recovery.md) and [Tiered SQLite storage engine](architecture/storage-engine.md) |
-| Look up an API signature, env var, or hard limit                        | [API map](reference/api.md) and [Configuration and limits](reference/configuration.md)                                                        |
+| If you want to...                                                       | Start here                                                                                                                                          |
+| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Grasp the core execution model in five minutes                          | [The mental model](start/mental-model.md)                                                                                                           |
+| Run a working SQL-backed session object locally                         | [Your first session object](start/first-session.md)                                                                                                 |
+| Run a durable AI agent turn and watch it survive retries                | [Your first agent turn](../start/first-agent.md)                                                                                                    |
+| Master transactions, atomic outbox sends, and idempotency               | [Transactions and retry safety](sessions/transactions.md) and [Calls, sends, and commit](sessions/communication.md)                                 |
+| Understand heartbeats, cancellation, suspension, and signals            | [Long work, cancellation, and suspension](sessions/long-work.md) and [Invocation storage and signals](sessions/signals.md)                          |
+| Understand how agent turns recover across crashes, kills, and approvals | [Turns and recovery](agents/turns.md) and [Approvals and long waits](agents/signals.md)                                                             |
+| Compare pi, LangGraph, and OpenCode side by side                        | [Choose an integration](../integrations/overview.md)                                                                                                |
+| Put sessions and agents into production and test them thoroughly        | [Operating sessions and agents](applications/operations.md) and [Testing sessions and turns](applications/testing.md)                               |
+| Learn how the VM, tiered storage, and embedded SQL engine work inside   | [The explicit recovery protocol and VM](../architecture/explicit-recovery.md) and [Tiered SQLite storage engine](../architecture/storage-engine.md) |
+| Look up an API signature, env var, or hard limit                        | [API map](../reference/api.md) and [Configuration and limits](../reference/configuration.md)                                                        |
 
 ## Contents
 
@@ -48,7 +48,7 @@ flowchart TB
 
 - [The mental model](start/mental-model.md)
 - [Your first session object](start/first-session.md)
-- [Your first agent turn](start/first-agent.md)
+- [Your first agent turn](../start/first-agent.md)
 
 ### Sessions
 
@@ -61,7 +61,7 @@ flowchart TB
 ### Agents
 
 - [Sessions, keys, and execution](agents/sessions.md)
-- [Conversations and messages](agents/conversations.md)
+- [Conversations and messages](../agents/conversations.md)
 - [Turns and recovery](agents/turns.md)
 - [Tools and side effects](agents/tools.md)
 - [Approvals and long waits](agents/signals.md)
@@ -70,27 +70,27 @@ flowchart TB
 
 ### Framework integrations
 
-- [Choose an integration](integrations/overview.md)
+- [Choose an integration](../integrations/overview.md)
 - [pi](integrations/pi.md)
 - [LangGraph](integrations/langgraph.md)
 - [OpenCode](integrations/opencode.md)
 
 ### Building an application
 
-- [Clients and progress views](applications/clients.md)
+- [Clients and progress views](../applications/clients.md)
 - [Operating sessions and agents](applications/operations.md)
 - [Testing sessions and turns](applications/testing.md)
 
 ### Under the hood
 
-- [The explicit recovery protocol and VM](architecture/explicit-recovery.md)
-- [Tiered SQLite storage engine](architecture/storage-engine.md)
-- [Embedded SQL execution and caching](architecture/sql-engine.md)
+- [The explicit recovery protocol and VM](../architecture/explicit-recovery.md)
+- [Tiered SQLite storage engine](../architecture/storage-engine.md)
+- [Embedded SQL execution and caching](../architecture/sql-engine.md)
 
 ### Reference
 
-- [API map](reference/api.md)
-- [Configuration and limits](reference/configuration.md)
+- [API map](../reference/api.md)
+- [Configuration and limits](../reference/configuration.md)
 - [Version and sources](reference/sources.md)
 
 ## Edition and prerequisites

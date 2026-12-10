@@ -1,5 +1,5 @@
 /**
- * docs/sessions/operations.md: a session object on an endpoint of your own,
+ * docs/applications/operations.md: a session object on an endpoint of your own,
  * here the SDK's, on another port.
  *
  *   node docs/operations-endpoint.ts

@@ -6,7 +6,7 @@ All three share the exact same Restate session guarantees (per-key isolation, ex
 
 ## Side-by-side comparison
 
-| Dimension                            | [pi](pi.md)                                                                                | [LangGraph](langgraph.md)                                                                | [OpenCode](opencode.md)                                                                                           |
+| Dimension                            | [pi](../gitbook/integrations/pi.md)                                                        | [LangGraph](../gitbook/integrations/langgraph.md)                                        | [OpenCode](../gitbook/integrations/opencode.md)                                                                   |
 | ------------------------------------ | ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | **Import path**                      | `@restatedev/agents/pi`                                                                    | `@restatedev/agents/langgraph`                                                           | `@restatedev/agents/opencode`                                                                                     |
 | **Programming model**                | Managed turn loop (`Harness`) with declarative tools and automatic compaction              | Explicit `StateGraph` compiled once at module scope; you author every node and edge      | Embedded OpenCode runtime with Effect-based plugins, agents, and session events                                   |
@@ -30,9 +30,9 @@ flowchart TB
     Q2 -->|No| PI["pi — turnkey Harness, compaction, safe tool replay"]
 ```
 
-- **Choose [pi](pi.md)** when you want a compact, batteries-included turn loop with built-in context compaction, submission deduplication, and explicit `replay: 'safe'` opt-in per tool.
-- **Choose [LangGraph](langgraph.md)** when you want full control over graph topology, custom state channels, prompt trimming/projection, live read-only history views while a turn is running, and Restate-controlled model retries.
-- **Choose [OpenCode](opencode.md)** when you are already building on OpenCode's agent/plugin architecture and want durable per-key execution with clean isolation from host filesystem discovery.
+- **Choose [pi](../gitbook/integrations/pi.md)** when you want a compact, batteries-included turn loop with built-in context compaction, submission deduplication, and explicit `replay: 'safe'` opt-in per tool.
+- **Choose [LangGraph](../gitbook/integrations/langgraph.md)** when you want full control over graph topology, custom state channels, prompt trimming/projection, live read-only history views while a turn is running, and Restate-controlled model retries.
+- **Choose [OpenCode](../gitbook/integrations/opencode.md)** when you are already building on OpenCode's agent/plugin architecture and want durable per-key execution with clean isolation from host filesystem discovery.
 
 ## Your application always owns the boundary
 
@@ -50,6 +50,6 @@ flowchart TB
 
 Your session object defines the public API, validates callers, owns business tables and domain receipts, and controls when and how turns are cancelled.
 
-Dive into each framework next: [pi](pi.md), [LangGraph](langgraph.md), and [OpenCode](opencode.md).
+Dive into each framework next: [pi](../gitbook/integrations/pi.md), [LangGraph](../gitbook/integrations/langgraph.md), and [OpenCode](../gitbook/integrations/opencode.md).
 
 [Package export map](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/package.json) · [Upstream agents overview](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/README.md) · [Known framework limits](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/limits.md)

@@ -37,7 +37,7 @@ model request.
 ## Run an example
 
 Restate runs from its session objects image
-([getting started](../../docs/getting-started.md#run-it)):
+([getting started](../../docs/start/first-session.md#run-it)):
 
 ```sh
 node basic/notes.ts                                                           # the example, on port 9080

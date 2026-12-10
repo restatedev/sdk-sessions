@@ -24,7 +24,7 @@ code and the integration share them.
 The model's key is read from the environment of the process that serves the
 session object, not from Restate: pi's `openaiProvider()` and LangChain's
 `ChatOpenAI` read `OPENAI_API_KEY`, and each other provider its own variable
-([the model's key](../../docs/agents/pi.md#the-models-key)).
+([the model's key](../../docs/integrations/pi.md#the-models-key)).
 
 A handler is not replayed: a retried attempt runs from its first line,
 against what the database holds. What every integration settles is the same:
@@ -82,7 +82,7 @@ handlers: {
 - `messages(ctx, options)`: reads the root conversation's messages (`[]` before its first turn) through a read-only Harness (`readOnly: true`) and closes it. Read in a handler, not a view: pi's `SqliteStorage.open` runs its migrations transaction on open, which a view's read-only database refuses.
 - `spans(ctx, signal?)`: a `TelemetryContext` adapter that observes pi's model requests (`model` with the provider and model id) and tool calls (`tool` with the tool name) as `ctx.span`s, ending failed steps with the error or `aborted` on cancellation.
 
-For pi's own Harness beyond one turn (such as `root.configure`), open `Harness.open(await openStorage(ctx.db), ...)` directly ([pi](../../docs/agents/pi.md#the-agent-of-a-conversation)).
+For pi's own Harness beyond one turn (such as `root.configure`), open `Harness.open(await openStorage(ctx.db), ...)` directly ([pi](../../docs/integrations/pi.md#the-agent-of-a-conversation)).
 
 ## LangGraph
 
@@ -113,7 +113,7 @@ A tool that awaits a call in `ctx.suspendable` pauses `ask`'s (or your `ctx.stop
 
 ## OpenCode
 
-Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/agents/opencode.md`](../../docs/agents/opencode.md).
+Example: [`basic/opencode.ts`](../examples/basic/opencode.ts). Guide: [`docs/integrations/opencode.md`](../../docs/integrations/opencode.md).
 
 `@restatedev/agents/opencode` exports two functions (`ask`, `messages`) and three types (`OpenCodeOptions`, `AskOptions`, `OpenCodeMessage`).
 
@@ -136,8 +136,8 @@ handlers: {
 
 - `ask(ctx, options, message, { requestId? }?)`: runs one retry-safe OpenCode turn inside one `ctx.stoppable` scope, booting a fresh embedded OpenCode host over the key's `opencode` database (`ses_main`), sweeping interrupted turns with `SessionRestart` (`maxAttempts: Infinity`), recording model steps and tool calls as `ctx.span`s, and tearing down the host before returning. `requestId` defaults to `ctx.request.id` (stored as `msg_${requestId}`). On a cancellation `ask` interrupts the session (or, when the attempt starts cancelled, marks any claimed turn interrupted and releases its claim without asking the model); at an attempt's end it closes the host without interrupting so the next attempt resumes the turn. Failed turns reject with `TerminalError("unanswered: <outcome>")`, with provider details on the step's span.
 - `messages(ctx, options)`: returns the session's stored `OpenCodeMessage[]` (`SessionMessage.Info[]`) in ascending order (`[]` before the first turn), without running `SessionRestart.sweep()`. Runs in a handler (not a view) because booting OpenCode runs its SQLite migrations.
-- Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/agents/opencode.md#what-opencode-is-shown-of-the-machine)).
-- After a crash or suspension, OpenCode marks a cut-off tool call interrupted and makes one model request after the resume; whether the model calls the tool again (under a new call id) or answers without knowing the tool's result is the model's choice. Key tool calls by `ctx.request.id`, tool name, and explicit effect fields, and prefer awaiting `ctx.rpc` directly over `ctx.suspendable` unless an answer that may not know the result is acceptable ([tools](../../docs/agents/opencode.md#tools)).
+- Discovery of host config, instructions, skills and auth files is unconditionally off, and OpenCode's environment prompt block is omitted ([what OpenCode is shown of the machine](../../docs/integrations/opencode.md#what-opencode-is-shown-of-the-machine)).
+- After a crash or suspension, OpenCode marks a cut-off tool call interrupted and makes one model request after the resume; whether the model calls the tool again (under a new call id) or answers without knowing the tool's result is the model's choice. Key tool calls by `ctx.request.id`, tool name, and explicit effect fields, and prefer awaiting `ctx.rpc` directly over `ctx.suspendable` unless an answer that may not know the result is acceptable ([tools](../../docs/integrations/opencode.md#tools)).
 
 ## Tables
 

@@ -157,6 +157,6 @@ pnpm --filter @restatedev/agents test
 pnpm --filter examples test
 ```
 
-Now let's peel back the covers and explore how the Explicit Recovery VM, the tiered L0/L1/`foyer` storage engine, and the embedded Turso SQL engine actually work in [Under the hood](../architecture/explicit-recovery.md).
+Now let's peel back the covers and explore how the Explicit Recovery VM, the tiered L0/L1/`foyer` storage engine, and the embedded Turso SQL engine actually work in [Under the hood](../../architecture/explicit-recovery.md).
 
 [Upstream testing guide](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/sessions/testing.md) · [Sample attempt test](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/examples/docs/testing.test.ts) · [Semantics-to-tests map](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md#8-where-each-rule-is-tested) · [E2E server tests](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/e2e/README.md)

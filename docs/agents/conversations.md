@@ -81,6 +81,6 @@ Treat **stored framework state**, **model prompt input**, and **UI display histo
 2. **Don't rely on framework history for immutable audit logs.** Context compaction (in pi), thread trimming or `deleteThread` (in LangGraph), or provider error cleanup can alter what `messages(...)` returns. Record compliance or billing events in dedicated application tables as they happen.
 3. **Don't infer turn success solely from the last message.** An unfinished or killed turn may leave an unanswered user prompt, an assistant tool request, or a synthetic error `ToolMessage` at the end of history. Combine framework history with invocation outcome or an explicit turn-status row when displaying turn status to users.
 
-Next, let's walk through the complete turn recovery matrix across crashes, cancellations, and kills in [Turns and recovery](turns.md).
+Next, let's walk through the complete turn recovery matrix across crashes, cancellations, and kills in [Turns and recovery](../gitbook/agents/turns.md).
 
 [Turn rules in semantics spec](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md#turns) · [pi history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/pi.md#history) · [LangGraph history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/langgraph.md#history-in-a-view) · [OpenCode history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/opencode.md#history)

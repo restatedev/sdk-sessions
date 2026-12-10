@@ -1,7 +1,7 @@
 # Concepts
 
 This page explains the model of a session object: the object, its keys, their databases, handlers, views and attempts.
-Read it once before the task pages; [getting started](getting-started.md) has the code these words describe.
+Read it once before the task pages; [getting started](first-session.md) has the code these words describe.
 
 ## Object, key, database
 
@@ -32,7 +32,7 @@ flowchart LR
 - A **view** runs beside the handlers, whenever it is called, and only reads. It reads the database as committed when
   its invocation started.
 - A handler's context has `key`, `request`, `db`, `rpc`, `send`, `cancel`, `working`, `stoppable`, `suspendable` and
-  `invocation` (its invocation's own storage and signals: [signals](sessions/signals.md)). A view's has `key`,
+  `invocation` (its invocation's own storage and signals: [signals](../sessions/signals.md)). A view's has `key`,
   `request`, a read-only `db`, `rpc` and `cancel`.
 - Neither has the object's key/value state, `run`, `sleep` or awakeables. Journaled work goes in a regular Restate service
   or object, which a handler calls.
@@ -63,15 +63,15 @@ sequenceDiagram
   it heard nothing from for its inactivity timeout.
 - This is the difference from a journaled Restate handler: nothing is replayed. A handler is correct when running it
   again from the top gives the right result, which usually means recording a stable id with its writes. The diagram's
-  `add` does not, and stores the note twice ([retries](sessions/retries.md)).
+  `add` does not, and stores the note twice ([retries](../sessions/retries.md)).
 - A commit is durable once its promise resolves. A wait on another service can **suspend** the invocation, holding no
-  process; the attempt that resumes it also starts from the first line ([long work](sessions/long-work.md)).
+  process; the attempt that resumes it also starts from the first line ([long work](../sessions/long-work.md)).
 
 ## Exactly
 
-- [Terms](semantics.md#1-terms): invocation, attempt, retry, handler, view, suspension.
-- [S-1](semantics.md#attempts), [S-2](semantics.md#attempts): each attempt runs from the first line, and finds the
+- [Terms](../semantics.md#1-terms): invocation, attempt, retry, handler, view, suspension.
+- [S-1](../semantics.md#attempts), [S-2](../semantics.md#attempts): each attempt runs from the first line, and finds the
   database as committed.
-- [S-4](semantics.md#attempts), [S-5](semantics.md#attempts), [S-6](semantics.md#attempts): handlers and views, a
+- [S-4](../semantics.md#attempts), [S-5](../semantics.md#attempts), [S-6](../semantics.md#attempts): handlers and views, a
   view's context and its snapshot.
-- [A-1](semantics.md#restate): one exclusive invocation per key at a time.
+- [A-1](../semantics.md#restate): one exclusive invocation per key at a time.

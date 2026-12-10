@@ -96,7 +96,7 @@ test('an award counts once, however many attempts run it', async () => {
 ## Against a real Restate
 
 Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
-its session objects image ([getting started](../getting-started.md#run-it)):
+its session objects image ([getting started](../start/first-session.md#run-it)):
 
 ```sh
 node notes.ts

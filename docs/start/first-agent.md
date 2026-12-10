@@ -40,11 +40,11 @@ const assistant = restate.sessionObject({
 await restate.serve(assistant);
 ```
 
-Download the minimal runnable file: [assistant.ts](../examples/assistant.ts).
+Download the minimal runnable file: [assistant.ts](../gitbook/examples/assistant.ts).
 
 ## 2. Install packages and start the server
 
-Install `@restatedev/agents` and pi's peer dependencies into the ESM project from the [session quickstart](first-session.md):
+Install `@restatedev/agents` and pi's peer dependencies into the ESM project from the [session quickstart](../gitbook/start/first-session.md):
 
 ```sh
 npm install @restatedev/sessions@0.14.1 @restatedev/agents@0.14.1 \
@@ -114,6 +114,6 @@ Using `ctx.request.id` deduplicates **retries of one Restate invocation**. If a 
 - Send an HTTP `idempotency-key` header to Restate ingress (deduplicates at the Restate layer), and
 - Pass a stable application `requestId` into `ask(ctx, options, body.message, { requestId: body.messageId })` (deduplicates inside the framework's conversation store even beyond Restate's ingress retention window).
 
-See [Turns and recovery](../agents/turns.md#one-request-id-one-turn) and [Clients and progress views](../applications/clients.md) for the full end-to-end client submission pattern.
+See [Turns and recovery](../gitbook/agents/turns.md#one-request-id-one-turn) and [Clients and progress views](../applications/clients.md) for the full end-to-end client submission pattern.
 
 [pi setup and configuration](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/pi.md) · [Adapter source](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/src/pi/index.ts)

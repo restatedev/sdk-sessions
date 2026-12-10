@@ -10,7 +10,7 @@
  * and you call them through Restate:
  *
  *   node src/01_object.ts                                                           # serves the wallet on port 9080
- *   # Restate, in another terminal, from its image: README.md, or docs/getting-started.md
+ *   # Restate, in another terminal, from its image: README.md, or docs/start/first-session.md
  *   npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080   # tells Restate where the wallet is
  *   curl localhost:8080/wallet/alice/hello                                          # "Hello, alice!"
  *

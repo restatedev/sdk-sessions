@@ -1,5 +1,5 @@
 /**
- * docs/sessions/operations.md: a program that serves a session object and a
+ * docs/applications/operations.md: a program that serves a session object and a
  * service, with `restate.serve`.
  *
  *   node docs/operations.ts

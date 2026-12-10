@@ -30,7 +30,7 @@ install it too if you import it, at the same version:
 `npm install @earendil-works/pi-schema@~1.8.0`.
 
 Restate runs from its image, and the service is registered as in getting started
-([run it](../getting-started.md#run-it)).
+([run it](../start/first-session.md#run-it)).
 
 ## The model's key
 
@@ -199,7 +199,7 @@ pi's tables, and a view's read-only database refuses writes. A handler runs
 after the key's turn that runs or is suspended, so `history` waits until that
 turn has ended. To show a turn while it runs, record what you need in a table
 of your own from the handler and read it in a view, as the Stop example of
-[turns](turns.md#what-a-turn-is) does.
+[turns](../agents/turns.md#what-a-turn-is) does.
 
 ## The agent of a conversation
 
@@ -274,7 +274,7 @@ const transfer = (ctx: restate.SessionContext) =>
   can suspend on a wait. While one tool waits in `ctx.suspendable`, another
   tool running at the same time is not kept alive by the turn's scope: wrap a
   tool's own long work in `ctx.working` if it may run beside a suspending tool.
-  [Tools](tools.md) has the details.
+  [Tools](../agents/tools.md) has the details.
 
 ## When things go wrong
 
@@ -304,7 +304,7 @@ const transfer = (ctx: restate.SessionContext) =>
   If an earlier `ctx.db` or `ctx.rpc` call in the handler takes an owed
   cancellation (while suspended or between attempts), `ask` does not run, pi
   stores no abort, and the next message finishes the run first
-  ([known limits](limits.md#pi)). A tool that ignores `context.abortSignal`
+  ([known limits](../agents/limits.md#pi)). A tool that ignores `context.abortSignal`
   runs to its end first. The invocation ends with `CancelledError`. When pi
   stored the abort, the history holds the message with no reply, and the next
   message's first model request holds the cancelled message before the new one.
@@ -314,7 +314,7 @@ const transfer = (ctx: restate.SessionContext) =>
   the tool's idempotency key is `${ctx.key}:${callId}`, the callee still runs
   once.
 
-[Turns](turns.md) compares these outcomes with LangGraph.
+[Turns](../agents/turns.md) compares these outcomes with LangGraph.
 
 ## Exports
 

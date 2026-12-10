@@ -5,7 +5,7 @@
  * under the same call id. A cancellation stops the turn. How: packages/agents/src/pi/index.ts.
  *
  *   OPENAI_API_KEY=… node basic/pi.ts       # pi's OpenAI provider reads its key from this process's environment
- *   # Restate, in another terminal, from its image: docs/getting-started.md, "Run it"
+ *   # Restate, in another terminal, from its image: docs/start/first-session.md, "Run it"
  *   npx @restatedev/restate -y deployments register http://host.docker.internal:9080
  *   curl localhost:8080/pi_teller/alice/chat --json '"Please move 5 from account 1 to account 2"'
  *   curl localhost:8080/pi_teller/alice/history    # waits while a turn of alice runs: a handler, as chat is

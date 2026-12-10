@@ -9,8 +9,8 @@ Read [the book, Sessions and agents in TypeScript](gitbook/README.md), for a gui
 
 | Page                                           | Read it to                                                                                     |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| [Getting started](getting-started.md)          | go from an empty directory to a session object answering a request                             |
-| [Concepts](concepts.md)                        | learn the model: object, key, database, handler, view, attempt                                 |
+| [Getting started](start/first-session.md)      | go from an empty directory to a session object answering a request                             |
+| [Concepts](start/mental-model.md)              | learn the model: object, key, database, handler, view, attempt                                 |
 | [The tutorial](../packages/template/README.md) | build a wallet one idea per file, from a session object with one handler to an assistant on pi |
 
 ## Session objects
@@ -24,20 +24,20 @@ Read [the book, Sessions and agents in TypeScript](gitbook/README.md), for a gui
 | [Signals](sessions/signals.md)                 | wait for signals sent to an invocation, and keep its own state across attempts    |
 | [Cancellation](sessions/cancellation.md)       | know what a cancellation does to a handler, its calls and its database            |
 | [Views](sessions/views.md)                     | read a key's database while a handler writes it                                   |
-| [Operations](sessions/operations.md)           | serve, configure the cache and the object store, know the limits                  |
-| [Testing](sessions/testing.md)                 | test a session object without Restate, and against a real Restate                 |
+| [Operations](applications/operations.md)       | serve, configure the cache and the object store, know the limits                  |
+| [Testing](applications/testing.md)             | test a session object without Restate, and against a real Restate                 |
 
 ## Agent frameworks
 
-| Page                             | Read it to                                                                     |
-| -------------------------------- | ------------------------------------------------------------------------------ |
-| [Overview](agents/README.md)     | see the layers a turn passes through                                           |
-| [pi](agents/pi.md)               | run pi with `openStorage`, `ask`, `messages` and `spans`                       |
-| [LangGraph](agents/langgraph.md) | run a compiled LangGraph graph with `SqlCheckpointSaver`, `ask` and `messages` |
-| [OpenCode](agents/opencode.md)   | run OpenCode with `ask` and `messages`                                         |
-| [Turns](agents/turns.md)         | know what a turn is, how it ends, and where the frameworks differ              |
-| [Tools](agents/tools.md)         | write a tool that survives a retry, does long work, or waits on a service      |
-| [Limits](agents/limits.md)       | know what the integrations do that you may not expect, and what to do today    |
+| Page                                   | Read it to                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------ |
+| [Overview](agents/README.md)           | see the layers a turn passes through                                           |
+| [pi](integrations/pi.md)               | run pi with `openStorage`, `ask`, `messages` and `spans`                       |
+| [LangGraph](integrations/langgraph.md) | run a compiled LangGraph graph with `SqlCheckpointSaver`, `ask` and `messages` |
+| [OpenCode](integrations/opencode.md)   | run OpenCode with `ask` and `messages`                                         |
+| [Turns](agents/turns.md)               | know what a turn is, how it ends, and where the frameworks differ              |
+| [Tools](agents/tools.md)               | write a tool that survives a retry, does long work, or waits on a service      |
+| [Limits](agents/limits.md)             | know what the integrations do that you may not expect, and what to do today    |
 
 ## Reference
 
