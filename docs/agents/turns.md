@@ -74,16 +74,9 @@ const assistant = restate.sessionObject({
 });
 ```
 
-`stop` takes the id of the `chat` invocation to cancel, the one its handler
-sees as `ctx.request.id` ([cancellation](../sessions/cancellation.md#example)),
-and cancels it only if it is a turn of this key with no answer yet. The
-caller learns the id by sending `chat` with Restate's `/send`, which answers
-with it (`{"invocationId": "inv_…"}`), or from the `turns` view. A turn that
-ended without an answer (cancelled, or failed) keeps its row with no
-answer. Because `chat` runs its `INSERT` before `ask`, if a pi turn is stopped
-while suspended on a tool's call, that `INSERT` takes the owed cancellation on
-the next attempt and the next message finishes the stopped run first
-([known limits](limits.md#pi)).
+`turns` lists the turns while one runs, and `stop` cancels one
+([stopping a turn](#stopping-a-turn)). A turn that ended without an answer
+(cancelled, or failed) keeps its row with no answer.
 
 ## How a turn ends
 
@@ -150,6 +143,42 @@ or `ctx.rpc` call in the handler takes an owed cancellation instead, the next
 message finishes or resumes that run first ([pi](limits.md#pi),
 [OpenCode](limits.md#opencode)).
 
+## Stopping a turn
+
+A turn is stopped by cancelling its invocation. The `stop` view above does it: a view runs beside the turn, where a
+handler of the same key would wait behind it.
+
+```mermaid
+sequenceDiagram
+    participant U as client
+    participant R as Restate
+    participant V as view stop
+    participant A as chat
+    U->>R: assistant/alice/chat/send
+    R-->>U: {"invocationId": "inv_1"}
+    R->>A: run the turn
+    U->>R: assistant/alice/stop "inv_1"
+    R->>V: run beside the turn
+    V->>V: inv_1 is a turn of alice with no answer
+    V->>R: ctx.cancel("inv_1")
+    R->>A: cancellation: the model request or tool in flight stops
+    A-->>R: CancelledError (409)
+```
+
+- The caller learns the id by sending `chat` with Restate's `/send`, which answers with it, or from the `turns` view.
+  `stop` takes it as the `chat` handler sees it, `ctx.request.id`
+  ([cancellation](../sessions/cancellation.md#example)).
+- `ctx.cancel` cancels any invocation it is given: `stop` first checks that the id is a turn of its key with no answer
+  yet. Check who may stop which key in your backend too ([clients](../applications/clients.md)).
+- Keep `ask` first in the handler when a turn may be cancelled while suspended. `chat` above runs its `INSERT` first:
+  the next attempt's `INSERT` takes the owed cancellation, `ask` never runs, and in pi and OpenCode the next message
+  finishes the stopped run first ([limits](limits.md#pi)). To list turns without that, record them from your backend
+  when `/send` answers.
+- A cancellation may arrive as the turn commits its answer. Tell the outcome from the invocation (`attach`), not from
+  the request to stop.
+- A kill ends the invocation at once, without a cancellation: pi and OpenCode then finish the run on the key's next
+  message, and LangGraph answers its open tool calls with an error message.
+
 ## Where the frameworks differ
 
 |                                     | pi                                                                                  | LangGraph                                                                          | OpenCode                                                                                                                     |
@@ -197,6 +226,25 @@ attempt 2 marks the cut-off tool call interrupted and makes one model request
 after the resume; whether the model calls `books` again (reaching the same
 callee invocation through the explicit effect-field key) or answers without
 knowing the tool's result is the model's choice ([OpenCode](../integrations/opencode.md#tools)).
+
+Attempt 2 in OpenCode:
+
+```mermaid
+sequenceDiagram
+    participant A2 as attempt 2
+    participant OC as OpenCode session
+    participant M as model
+    participant B as books
+    A2->>OC: SessionRestart: mark the cut-off call interrupted, add a restart notice
+    A2->>M: model request
+    alt the model calls the tool again
+        M-->>A2: tool call, with a new call id
+        A2->>B: transfer, keyed by the effect's fields
+        B-->>A2: the first invocation's result
+    else the model answers
+        M-->>A2: an answer that does not know the tool's result
+    end
+```
 
 ## Exactly
 

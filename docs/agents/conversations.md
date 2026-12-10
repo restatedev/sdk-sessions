@@ -1,86 +1,93 @@
-# Conversations and messages
+# Conversations
 
-A **conversation** is the durable sequence of user prompts, model replies, tool requests, tool results, and framework metadata stored inside a key's database. Rather than inventing a lowest-common-denominator message schema that strips away provider-specific features (reasoning blocks, structured tool calls, multimodal parts, checkpoint metadata), `@restatedev/agents` lets each framework store and return its **own native records**.
+A conversation is what a framework stores in a key's database: the messages, the model's replies, its tool calls and
+their results, and the framework's own state. Each integration keeps the framework's own records and returns them as
+they are. This page says where each stores them, who can read them while a turn runs, and what a conversation is not.
 
-## Following a conversation across turns
+## Where each framework keeps it
 
-Suppose `assistant/alice` receives _"Transfer \$50 from account 1 to account 2"_. The model decides to call a `transfer` tool, the tool invokes a `books` session object and returns a receipt, and the model writes a confirmation reply. Later, a second request — _"What did I just transfer?"_ — arrives on the same key and starts a new turn with full access to the prior conversation:
+```mermaid
+flowchart TB
+    Key["key assistant/alice"] --> DB[("ctx.db")]
+    Key --> Named[("database(ctx.db, 'opencode')")]
+    DB --> App["your tables (schema)"]
+    DB --> Pi["pi: restate_pi_… tables"]
+    DB --> LG["LangGraph: langgraph_checkpoints, langgraph_writes"]
+    Named --> OC["OpenCode: its migrations, session ses_main"]
+```
+
+|           | Stored in                                             | One conversation is          | `messages` returns          | History read in     |
+| --------- | ----------------------------------------------------- | ---------------------------- | --------------------------- | ------------------- |
+| pi        | `ctx.db`, tables `restate_pi_…`                       | pi's root conversation       | pi's `Message[]`            | a handler           |
+| LangGraph | `ctx.db`, `langgraph_checkpoints`, `langgraph_writes` | a thread (`main` by default) | LangChain's `BaseMessage[]` | a handler or a view |
+| OpenCode  | its own database beside `ctx.db`, `opencode`          | the session `ses_main`       | `OpenCodeMessage[]`         | a handler           |
+
+- pi's and OpenCode's `messages` open the framework's storage, which runs its migrations: a view's read-only database
+  refuses them. Read their history in a handler, which waits while a turn of the key runs or is suspended.
+- LangGraph's `messages(ctx.db)` reads the thread's latest checkpoint and writes nothing, so it works in a view, beside
+  a running turn. Each step is stored before the next starts, so a view sees the model's tool calls, then their
+  results, as they land.
+- To show a pi or OpenCode turn while it runs, record what you need in a table of your own from the handler, and read
+  it in a view ([turns](turns.md#what-a-turn-is) has one).
+
+## Across turns
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant H as chat Handler
-    participant A as Framework Adapter
-    participant DB as Key SQLite DB
-
-    C->>H: Turn 1: "Transfer $50 from 1 to 2"
-    H->>A: ask(ctx, options, prompt, { requestId: A })
-    A->>DB: Commit user message A
-    A->>DB: Commit model tool request (transfer)
-    A->>DB: Commit tool result (receipt #91)
-    A->>DB: Commit final assistant reply
-    A-->>C: "Done — transferred $50 (receipt #91)."
-
-    C->>H: Turn 2: "What did I just transfer?"
-    H->>A: ask(ctx, options, prompt, { requestId: B })
-    A->>DB: Load prior history + commit user message B
-    A->>DB: Commit final assistant reply
-    A-->>C: "You transferred $50 from account 1 to account 2."
+    participant C as caller
+    participant H as chat
+    participant DB as alice's database
+    C->>H: turn 1: "Move 50 from 1 to 2"
+    H->>DB: the message, the tool call, its result, the reply
+    H-->>C: "Moved 50."
+    C->>H: turn 2: "What did I just move?"
+    H->>DB: reads turn 1, stores the message and the reply
+    H-->>C: "50, from account 1 to account 2."
 ```
 
-A single `ask(...)` call may execute **many** model requests and tool rounds internally before returning the final assistant text string. The returned `string` is merely a convenient summary; the full trace of intermediate tool calls and results lives in the framework's SQLite tables.
+A turn may make several model requests and tool calls before it answers; `ask` returns the answer's text, and the
+conversation holds the rest.
 
-## Watching a turn unfold in committed storage
+## What a conversation is not
 
-To see what a client or view can observe _during_ a turn, trace a LangGraph thread (whose `messages(ctx.db)` works inside a concurrent read-only view) with `durability: 'sync'`:
+- **Not the record of what happened.** A tool's result in the conversation is what the model saw. A crash between a
+  tool's call and the storing of its result leaves the call unanswered, though the callee did its work; LangGraph
+  answers such a call with an error message before the next turn ([limits](limits.md#langgraph)). Keep what happened
+  in the callee's tables, and read it there.
+- **Not your settings.** A user's limits or preferences that your code acts on belong in a table of your own:
+  compaction can drop an old message, and a trimmed thread loses it.
+- **Not an audit log.** pi compacts a long conversation, and LangGraph's `deleteThread` drops a thread. Record what
+  must be kept in a table of your own, as it happens.
+- **Not the turn's status.** A turn cancelled, failed or killed leaves the conversation ending in a message with no
+  answer, or an error answer to a tool call. Tell a turn's outcome from its invocation (`attach`, or a table of your
+  own), not from the last message.
 
-| Moment in Turn A              | Committed `messages` channel in latest checkpoint                                 | What a polling view observes                                                        |
-| ----------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| 1. Prompt submitted           | `[HumanMessage(id: "friday-7")]`                                                  | User prompt is durable; model has not answered yet                                  |
-| 2. Model node completes       | `[HumanMessage, AIMessage(tool_calls: [{ id: "cal-1", name: "calendar" }])]`      | Tool request is visible, with **no result yet**                                     |
-| 3. Tool node completes        | `[HumanMessage, AIMessage, ToolMessage(tool_call_id: "cal-1", content: "...")]`   | Tool result is committed; final model synthesis pending                             |
-| 4. Final model node completes | `[HumanMessage, AIMessage, ToolMessage, AIMessage(content: "Here is Friday...")]` | Assistant text exists; confirm invocation completion before declaring the turn done |
-| 5. Turn B starts              | `[...prior messages, HumanMessage(id: "monday-8")]`                               | New turn appended to the same thread                                                |
+## Growth and change
 
-Now observe what happens if a crash strikes between moments 2 and 3 (the model requested `cal-1`, the tool called the calendar service, and Node died before committing moment 3):
+- **pi** keeps the agent a conversation was created with, and compacts a long conversation with a summarization
+  request to the model ([pi](../integrations/pi.md#the-agent-of-a-conversation), [limits](limits.md#pi)).
+- **LangGraph** keeps every checkpoint, each with the whole state: a thread grows with its length. Call
+  `new SqlCheckpointSaver(ctx.db).deleteThread(thread)` when it is no longer needed. Trim what the model sees inside
+  your model node, and keep the turn's human message in the state: `ask` finds a turn by it
+  ([limits](limits.md#langgraph)).
+- **OpenCode** makes one more model request on a session's first turn, to title it; it has no span.
 
-- **While Turn A is retrying**, a view sees the `AIMessage` with `tool_calls: [cal-1]` and no `ToolMessage`. Even though the view sees no tool result yet, the calendar service **may already have committed the booking**!
-- **When Turn A resumes**, LangGraph finds `friday-7` as the latest human message with pending tasks (`state.tasks.length > 0`) and resumes the tool node under the same `cal-1` ID.
-- **If an operator killed Turn A instead**, and Turn B arrives next, LangGraph inserts a synthetic error `ToolMessage` (`"This tool call was cancelled before it finished."`) for `cal-1` before appending Turn B's human message — even if the calendar service had actually booked the slot!
+A key's database holds up to 10 GiB ([operations](../applications/operations.md#limits)).
 
-That contrast is why you must always read **business state from the callee's ledger**, and read **conversation history to understand what the model saw**.
+## Ids
 
-## What each adapter persists
+| Id                                      | Names                                                 | Use it for                                          |
+| --------------------------------------- | ----------------------------------------------------- | --------------------------------------------------- |
+| the key, `ctx.key`                      | the conversation, its database and its queue          | routing a user's request to their conversation      |
+| an ingress `idempotency-key`            | one invocation, however often the client sends it     | a client's retries of one request                   |
+| the invocation id, `ctx.request.id`     | one invocation, every attempt of it                   | cancelling, attaching; the default request id       |
+| the request id, `ask`'s `requestId`     | one turn, whichever invocation asks it                | a message the client may send twice                 |
+| the tool call id                        | one tool call, kept when pi or LangGraph run it again | a tool's idempotency key, with `ctx.key`            |
+| an id of the effect (an order, a grant) | the work in the world                                 | the callee's own record that the work was done once |
 
-| Adapter       | Storage location                                       | Conversation identity                              | Native record type returned by `messages`                          | Callable from a `view`?                                                     |
-| ------------- | ------------------------------------------------------ | -------------------------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| **pi**        | `ctx.db` (`restate_pi_*` tables)                       | Harness root conversation (`ROOT_CONVERSATION_ID`) | `readonly Message[]` (`@earendil-works/pi-ai` typed content parts) | **No** (handler only — `SqliteStorage.open` runs migrations)                |
-| **LangGraph** | `ctx.db` (`langgraph_checkpoints`, `langgraph_writes`) | `thread` (default `'main'`)                        | `BaseMessage[]` (`@langchain/core` message instances)              | **Yes** (`messages(ctx.db, thread)` checks `sqlite_master` without writing) |
-| **OpenCode**  | Named DB `database(ctx.db, 'opencode')`                | Single session `ses_main` (`directory: '/'`)       | `OpenCodeMessage[]` (`SessionMessage.Info` with native parts)      | **No** (handler only — booting OpenCode runs migrations)                    |
+## Exactly
 
-Because pi and OpenCode require an exclusive handler for `messages(...)`, calling their `history` handler while `chat` is still running queues behind `chat`. If your UI needs live mid-turn updates for pi or OpenCode, write the UI fields you want (status, partial tool milestones, final answer) to a dedicated application table in `ctx.db` and expose a read-only `view` over that table.
-
-## Six IDs to keep strictly separate
-
-A production agent application touches six different identifiers. Treating two of them as interchangeable leads to subtle deduplication bugs:
-
-| Identifier                                  | Scope / owner               | What it identifies                                                                                                                                      |
-| ------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Object key** (`ctx.key`)                  | Session object              | Which SQLite database and exclusive queue handles the request                                                                                           |
-| **Ingress `idempotency-key`**               | Restate HTTP ingress        | Deduplicating client HTTP retries into a single Restate invocation                                                                                      |
-| **Invocation ID** (`ctx.request.id`)        | One Restate request         | Tracking, attaching to, signalling, or cancelling one invocation; default `requestId`                                                                   |
-| **`requestId`** (`AskOptions.requestId`)    | Framework submission        | Locating the same turn across retries or new invocations (`HumanMessage.id` in LangGraph, submission `requestId` in pi, `msg_${requestId}` in OpenCode) |
-| **Tool call ID** (`callId` / `toolCall.id`) | Model's native tool request | Matching a tool invocation to its result; reused on pi/LangGraph replay (new ID on OpenCode restart)                                                    |
-| **Business effect ID**                      | Your domain service         | Authoritative idempotency key for an external mutation (survives kills, new invocations, and retention expiry)                                          |
-
-## Projecting history cleanly for clients
-
-Treat **stored framework state**, **model prompt input**, and **UI display history** as three distinct projections:
-
-1. **Sanitize before sending to browsers.** Native framework records often include internal tool arguments, raw error traces, system prompts, or checkpoint metadata that end users should not see. Map `messages(...)` to an explicit DTO in your handler or view.
-2. **Don't rely on framework history for immutable audit logs.** Context compaction (in pi), thread trimming or `deleteThread` (in LangGraph), or provider error cleanup can alter what `messages(...)` returns. Record compliance or billing events in dedicated application tables as they happen.
-3. **Don't infer turn success solely from the last message.** An unfinished or killed turn may leave an unanswered user prompt, an assistant tool request, or a synthetic error `ToolMessage` at the end of history. Combine framework history with invocation outcome or an explicit turn-status row when displaying turn status to users.
-
-Next, let's walk through the complete turn recovery matrix across crashes, cancellations, and kills in [Turns and recovery](../gitbook/agents/turns.md).
-
-[Turn rules in semantics spec](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/semantics.md#turns) · [pi history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/pi.md#history) · [LangGraph history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/langgraph.md#history-in-a-view) · [OpenCode history](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/opencode.md#history)
+- [T-6](../semantics.md#turns): `messages`, and where each can run.
+- [T-21](../semantics.md#langgraph), [T-26](../semantics.md#langgraph): LangGraph finds a turn by its message, and
+  answers open tool calls.
+- [T-44](../semantics.md#opencode), [T-47](../semantics.md#opencode): OpenCode's `messages`, and its spans.

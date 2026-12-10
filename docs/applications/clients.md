@@ -71,7 +71,7 @@ sequenceDiagram
 How you populate that view depends on your framework:
 
 - **LangGraph:** `messages(ctx.db, thread)` works directly inside a `view`. Every superstep commits synchronously (`durability: 'sync'`), so polling the view immediately reveals new tool requests and completed tool results as they land.
-- **pi and OpenCode:** `messages(ctx, options)` requires an exclusive handler (because opening their stores runs migrations), so it queues behind an active `chat`. To expose mid-turn progress to a browser, write milestones (for example, inside your tool functions or before/after sub-steps) to a dedicated application table in `ctx.db` and read that table from a `view`. _(Remember the [stopping caveat](../gitbook/agents/steering.md#critical-trap-do-not-put-a-db-write-before-ask-in-pi-or-opencode): avoid writing to `ctx.db` *before* `ask` if suspended pi/OpenCode turns must receive owed cancellations directly.)_
+- **pi and OpenCode:** `messages(ctx, options)` requires an exclusive handler (because opening their stores runs migrations), so it queues behind an active `chat`. To expose mid-turn progress to a browser, write milestones (for example, inside your tool functions or before/after sub-steps) to a dedicated application table in `ctx.db` and read that table from a `view`. _(Remember the [stopping caveat](../agents/turns.md#stopping-a-turn): avoid writing to `ctx.db` *before* `ask` if suspended pi/OpenCode turns must receive owed cancellations directly.)_
 
 ## Security and authorization boundaries
 

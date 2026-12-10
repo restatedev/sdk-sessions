@@ -288,6 +288,31 @@ instead: `run` runs once per key, and the resumed turn's call of it fails
 with "the workflow method was already invoked", which the model then gets
 as the tool's result in place of the decision.
 
+```mermaid
+sequenceDiagram
+    participant A1 as turn, attempt 1
+    participant W as approvals/alice:c1
+    participant P as the supervisor
+    participant A2 as turn, attempt 2
+    A1->>W: ctx.suspendable: decision(request)
+    Note over A1: the invocation suspends, holding no process
+    P->>W: decide "approved"
+    W-->>A2: the decision starts the next attempt
+    A2->>W: decision(request), the same key
+    W-->>A2: "approved", at once
+    A2->>A2: the tool's result goes to the model
+```
+
+- The model's word is no approval. The service that moves the money checks the decision itself (in the `approvals`
+  workflow, or a token `decide` returns), and `decide` checks who may decide for that key.
+- A turn cancelled while it waits leaves the approval open: its `decision` call is not cancelled
+  ([limits](limits.md#across-the-frameworks)). If a late decision must not count, record the cancelled turn and check
+  it before acting.
+- A workflow fits a decision that outlives the turn and that others look up by its key. A signal to the invocation
+  ([signals](../sessions/signals.md)) fits events that belong to one invocation and end with it.
+- In OpenCode, the resumed turn asks the model again, which may answer without calling `request_approval` again
+  ([waiting on another service](#waiting-on-another-service)).
+
 ## Stopping
 
 A cancellation aborts the signal the framework hands the tool. A tool need
@@ -300,6 +325,9 @@ cancels the pending ones
 | pi        | `context.abortSignal`, the third argument         | Runs to its end, kept alive; then the turn ends cancelled.                                    |
 | LangGraph | `signal` of the second argument (`config.signal`) | The turn ends at once; the tool runs on in the process.                                       |
 | OpenCode  | `signal` of the second argument (`{ signal }`)    | After OpenCode's ~5 s grace window, the turn ends cancelled; the tool runs on in the process. |
+
+A tool call that starts after the cancellation does not run: pi and OpenCode check the signal before each tool, and in
+LangGraph `sessionContext(config)` throws once `config.signal` has aborted.
 
 ## A tool that throws
 
