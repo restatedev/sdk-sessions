@@ -93,6 +93,19 @@ test('an award counts once, however many attempts run it', async () => {
   `@restatedev/sessions/test/support` (`fakeHost`, `sqlAttempt`, `memoryStore`) has richer hosts; the published package
   does not include it.
 
+## Agents without a model
+
+A test of an agent's turns needs a model that answers the same every run, with no key and no network: a turn cut off
+in a tool call must call the same tool when run again. Each framework has a way to plug one in:
+
+- **pi**: pi-ai's `fauxProvider` (`@earendil-works/pi-ai/providers/faux`), set on the `models` you give `ask`.
+- **LangGraph**: a `BaseChatModel` of your own whose `_generate` returns `AIMessage`s with fixed `tool_calls`.
+- **OpenCode**: an HTTP provider, with `options.fetch` answering its requests from a script.
+
+This repository's own fakes are in [`packages/agents/test/fakes`](../../packages/agents/test/fakes). With them, a test
+can end an attempt in the middle of a tool (its `Stop`'s `end`) and check what the next attempt does: the same call id
+in pi and LangGraph, the restart notice in OpenCode ([turns](../agents/turns.md#a-turn-cut-off-in-a-tool-call-and-resumed)).
+
 ## Against a real Restate
 
 Run the program and a Restate server, register the program, and call it through Restate's ingress. Restate runs from
@@ -111,6 +124,8 @@ curl localhost:8080/notes/alice/add --json '"Buy milk"'
   heartbeat with it: the repository's tests run Restate with `RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT` set to 3
   seconds (`-e RESTATE_WORKER__INVOKER__INACTIVITY_TIMEOUT=3s` on `docker run`) and the services with
   `RESTATE_SESSIONS_HEARTBEAT=750`.
+- What needs Restate: heartbeats, suspension, cancellations from Restate, `ctx.invocation.storage` and signals (which
+  throw a `TerminalError` without a VM), and a SIGTERM.
 - [`packages/e2e`](../../packages/e2e/README.md) holds this repository's tests against a real server, a model for your
   own: [`crash.ts`](../../packages/e2e/crash.ts) kills services and the server mid-transfer and checks the balances,
   [`concurrency.ts`](../../packages/e2e/concurrency.ts) awaits calls and database calls together, and

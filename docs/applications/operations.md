@@ -29,18 +29,30 @@ for (const service of restate.served([counter])) endpoint.bind(service);
 await endpoint.listen(9081);
 ```
 
+- The endpoint's own settings work as for the SDK: `defaultServiceOptions`, and `withIdentityV1(key)` to verify
+  Restate's request signatures. A request whose signature does not verify is answered 401 and runs nothing.
+- At a SIGTERM the process ends its attempts under way with a shutdown, which Restate restarts at once (on another
+  process, in a rolling deploy), and answers 503 to new ones while it goes away.
+
 ## When things go wrong
 
-- A session object needs a bidirectional stream. A fetch or Lambda endpoint refuses its invocations with a
-  `TerminalError`. An HTTP/1.1 handler serves one only when built with `{ bidirectional: true }`; otherwise the
-  invocation fails, and Restate pauses it.
+- A session object needs a bidirectional stream. An endpoint that would serve one over request/response (an HTTP/1.1
+  handler built without `{ bidirectional: true }`) fails discovery, so Restate cannot register it. A fetch or Lambda
+  endpoint refuses its invocations with a `TerminalError`.
 - A Restate without the explicit recovery protocol (any release so far) cannot register
   a deployment with a session object, and an invocation of another protocol gets an HTTP 415: the handler never runs.
 - A size variable that is not a size, or an object store URL that names no store, fails every database open with
   its message. The process keeps serving and the invocations are retried: check its log.
 - Session objects are routed only on endpoints built from the copy of `@restatedev/restate-sdk` that
   `@restatedev/sessions` imports. An endpoint from another copy (a CommonJS one, or a second copy of the package) fails
-  the handler with a terminal error that says so.
+  the handler with a terminal error that says so. Import `restate` from `@restatedev/sessions` alone.
+- A handler that Restate runs again every inactivity timeout (a minute by default), each time logging the warning
+  below, waits with nothing keeping it alive: put the wait in `ctx.working` or `ctx.stoppable`. If Restate's inactivity
+  timeout is shorter, set `RESTATE_SESSIONS_HEARTBEAT` below half of it.
+- A view that fails with "is gone" now and then held its snapshot while the handlers made two more checkpoints: keep
+  views short ([views](../sessions/views.md)).
+- A statement that fails with "database or disk is full" found the database at its limit: delete rows, or a LangGraph
+  thread (`deleteThread`).
 
 The package logs through the endpoint's logger (`setLogger`; by default the console, at `RESTATE_LOGGING`'s level), each
 line starting with `@restatedev/sessions:`:
@@ -95,6 +107,10 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
   Credentials come from the provider's own variables (`AWS_*`, `GOOGLE_*`, `AZURE_*`). Once a database has moved
   packs, every process that serves it needs the same URL. Give each Restate cluster its own path: a database deletes
   the packs under its directory that its head does not need.
+- A checkpoint the store fails leaves the commit in the tail, in Restate. The next is tried at a later commit, at
+  longer intervals after each failure (up to one in 64), until the store answers again.
+
+[The storage engine](../architecture/storage-engine.md) has the layout in full.
 
 ## Limits
 
@@ -104,8 +120,11 @@ the first database open. Keep twice `RESTATE_SESSIONS_HEARTBEAT` below Restate's
 - One writer per key: handlers run one at a time per key, and views beside them.
 - No key/value state, `run`, `sleep`, awakeables or promises in a session object. Put them in a `restate.object`,
   `restate.service` or `restate.workflow`, and call it. A session object refuses the SDK's `restate.handlers.*`, and
-  the `state` and `enableLazyState` options, when it is defined.
+  the `state`, `enableLazyState` and `onJournalMismatchErrors` options (on a handler, the object or the endpoint's
+  default service options), when it is defined. An endpoint that serves one refuses a `journalValueCodecProvider`.
 - Each commit is one round trip to Restate. Group statements in a transaction.
+- A session that runs `PRAGMA`, `ATTACH`, `DETACH` or a `TEMP` statement is not kept for the key's next attempt in
+  the process: the next one opens the database afresh.
 - A database holds up to 10 GiB, according to the storage (sdk-shared-core); a statement past it fails with "database
   or disk is full" as an SQL error.
 
