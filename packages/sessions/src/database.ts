@@ -30,7 +30,7 @@ export type SqlValue = null | number | bigint | string | Uint8Array;
 /** An SQL parameter: an `SqlValue`, or a boolean, stored as 0 or 1. */
 export type SqlParam = SqlValue | boolean;
 
-interface SqlQueryResult {
+export interface SqlQueryResult {
   columns: string[];
   rows: SqlValue[][];
 }

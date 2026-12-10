@@ -16,6 +16,7 @@ import {
   type SqlParam,
   type DatabaseReader,
   type SqlValue,
+  type SqlQueryResult,
   type Store,
   type ConnectionTransaction,
 } from './database.ts';
@@ -406,6 +407,19 @@ export class Attempt {
     };
     ensuring(this.db, (schemas) => this.asked(() => this.call((db) => this.ensureSchemas(db, schemas))));
     ATTEMPT.on(this.db, this);
+  }
+
+  /**
+   * The rows of one statement with its column names, on the object database,
+   * or on the key's database `name`: for `__query` (query.ts).
+   */
+  async queryColumns(sql: string, params?: SqlParam[], name?: string): Promise<SqlQueryResult> {
+    if (name === undefined) return this.askedNow(() => this.callNow((db) => db.queryColumnsNow(sql, params)));
+    if (!DATABASE_NAME.test(name)) {
+      throw new TerminalError(`${JSON.stringify(name)} is not a database name`, { errorCode: 400 });
+    }
+    this.database(name);
+    return this.databases.get(name)!.queryColumns(sql, params);
   }
 
   /** See {@link database}. */
