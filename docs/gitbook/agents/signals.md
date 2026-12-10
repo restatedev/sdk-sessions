@@ -43,8 +43,6 @@ export const requestApprovalTool = (ctx: restate.SessionContext) =>
   });
 ```
 
-See the complete runnable version in [approval.ts](../examples/approval.ts).
-
 ### Why a workflow **shared** handler — never `run`?
 
 When the agent suspends and later wakes up on Attempt 2, its handler starts from line 1 and re-issues `ctx.rpc(approvals, approvalKey, { idempotencyKey: approvalKey }).decision(request)`.

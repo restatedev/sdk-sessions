@@ -5,8 +5,6 @@ them — pi, LangGraph or OpenCode (`@restatedev/agents`). Find the question you
 
 ## Start
 
-Read [the book, Sessions and agents in TypeScript](gitbook/README.md), for a guided tour of sessions, conversations, and turn recovery, chapter by chapter.
-
 | Page                                           | Read it to                                                                                     |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | [Getting started](start/first-session.md)      | go from an empty directory to a session object answering a request                             |

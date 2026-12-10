@@ -99,8 +99,6 @@ const assistant = restate.sessionObject({
 await restate.serve(assistant);
 ```
 
-Download the complete standalone example (including the `books` object): [langgraph-teller.ts](../examples/langgraph-teller.ts).
-
 ## Exported API surface
 
 | Export                             | Signature / Purpose                                                                                                                                                                                                                                                                                                 |

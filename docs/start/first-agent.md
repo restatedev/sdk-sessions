@@ -1,33 +1,25 @@
 # Your first agent turn
 
-An AI agent is just a session object whose handler calls a framework adapter's `ask(...)`. Because the session object owns the per-key SQL database and exclusive queue, the agent automatically gets:
+An agent on a session object is a handler that calls an integration's `ask`. The framework keeps the conversation in
+the key's database, so each key is a conversation of its own, and a retried attempt resumes the turn from what was
+stored. This page runs an assistant on pi, in the project of [your first session object](first-session.md).
+[Choose an integration](../integrations/overview.md) compares pi with LangGraph and OpenCode.
 
-- **Durable conversation history** isolated per key,
-- **Crash and restart recovery** across model calls and tool executions,
-- **Automatic telemetry spans** for every model request and tool call in Restate's UI, and
-- **Clean cancellation** when a user hits Stop.
+## Write the assistant
 
-Let's build a minimal assistant using **`@restatedev/agents/pi`**. (If you prefer LangGraph or OpenCode, see [Choose an integration](../integrations/overview.md) for side-by-side comparisons and full examples.)
+Save this as `assistant.ts`:
 
-## 1. Write the agent service
-
-Create `assistant.ts`:
+<!-- from: packages/examples/docs/first-agent.ts#program -->
 
 ```ts
 import * as restate from '@restatedev/sessions';
-import { ask, messages } from '@restatedev/agents/pi';
 import { createModels } from '@earendil-works/pi-ai/models';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
-
-const modelId = process.env.MODEL_ID;
-if (!modelId) throw new Error('Set MODEL_ID to an OpenAI model you can use.');
+import { ask, messages } from '@restatedev/agents/pi';
 
 const models = createModels();
 models.setProvider(openaiProvider());
-const options = {
-  models,
-  agent: { model: { provider: 'openai', modelId } },
-};
+const options = { models, agent: { model: { provider: 'openai', modelId: 'gpt-6-sol' } } };
 
 const assistant = restate.sessionObject({
   name: 'assistant',
@@ -40,80 +32,63 @@ const assistant = restate.sessionObject({
 await restate.serve(assistant);
 ```
 
-Download the minimal runnable file: [assistant.ts](../gitbook/examples/assistant.ts).
+- `ask` runs one turn: it stores the message, runs pi until it answers, and returns the answer's text.
+- `messages` returns the conversation as pi keeps it.
+- `agent` names the model the conversation is created with. Use a model your key can call.
 
-## 2. Install packages and start the server
+## Run it
 
-Install `@restatedev/agents` and pi's peer dependencies into the ESM project from the [session quickstart](../gitbook/start/first-session.md):
+Install `@restatedev/agents` and pi's packages, and start the service with your OpenAI key in its environment: pi reads
+it from the process, not from Restate.
 
 ```sh
-npm install @restatedev/sessions@0.14.1 @restatedev/agents@0.14.1 \
-  @earendil-works/pi-ai@~1.8.0 @earendil-works/pi-durable@~1.8.0 @earendil-works/chord@~1.8.0
-
-OPENAI_API_KEY=sk-... MODEL_ID=gpt-4o-mini node assistant.ts
+npm install @restatedev/agents @earendil-works/pi-ai@~1.8.0 @earendil-works/pi-durable@~1.8.0 @earendil-works/chord@~1.8.0
+OPENAI_API_KEY=… node assistant.ts
 ```
 
-With the Restate server running from the previous chapter, register the updated deployment (use `--force` if replacing the previous deployment at the same URL):
+With Restate running as in [your first session object](first-session.md#run-it), register the service, then talk to
+two keys:
 
 ```sh
 npx @restatedev/restate -y deployments register --force http://host.docker.internal:9080
+curl localhost:8080/assistant/alice/chat --json '"My garden has rosemary and thyme."'
+curl localhost:8080/assistant/alice/chat --json '"Which two herbs did I mention?"'
+curl localhost:8080/assistant/alice/history
+curl localhost:8080/assistant/bob/chat --json '"Which herbs did I mention?"'
 ```
 
-## 3. Hold a multi-turn conversation
+The second turn of `alice` remembers the herbs: both ran against alice's database. `bob` starts with an empty
+conversation.
 
-Send two prompts to `assistant/alice`, then inspect Alice's history and compare with `assistant/bob`:
-
-```sh
-curl -sS localhost:8080/assistant/alice/chat --json '"My garden has rosemary and thyme."'
-curl -sS localhost:8080/assistant/alice/chat --json '"Which two herbs did I mention?"'
-curl -sS localhost:8080/assistant/alice/history
-
-curl -sS localhost:8080/assistant/bob/chat --json '"Which herbs did I mention?"'
-```
-
-Alice's second request recalls rosemary and thyme because both invocations ran against `assistant/alice`'s SQLite database. Bob's key starts with an empty conversation and has no knowledge of Alice's garden.
-
-## 4. What `ask` does behind the scenes
-
-Even in this 20-line program, `ask(ctx, options, message)` coordinates several layers for you:
+## What a turn does
 
 ```mermaid
 sequenceDiagram
-    participant C as Client
-    participant H as chat handler
-    participant P as pi Harness
-    participant DB as alice ctx.db (restate_pi_*)
-    participant LLM as OpenAI
-
-    C->>H: POST /assistant/alice/chat
-    H->>H: Enter ctx.stoppable (heartbeats + AbortSignal)
-    H->>P: Open Harness over ctx.db (restartLimit = Infinity)
-    P->>DB: Look up submission requestId = ctx.request.id
-    alt First attempt
-        P->>DB: Store user input submission
-        P->>LLM: Send prompt + conversation history (model span)
-        LLM-->>P: Assistant reply
-        P->>DB: Commit assistant entry + settle submission
-    else Retry after crash before response
-        DB-->>P: Existing settled submission
-        Note over P: Skips duplicate LLM call!
-    end
-    P-->>H: Answer text
-    H-->>C: HTTP 200 JSON string
+    participant C as caller
+    participant H as chat, attempt 1
+    participant DB as alice's database
+    participant M as the model
+    C->>H: assistant/alice/chat
+    H->>DB: store the message under ctx.request.id
+    H->>M: model request, with the conversation
+    M-->>H: reply
+    H->>DB: store the reply
+    Note over H: the process dies before it answers
+    participant H2 as chat, attempt 2
+    H2->>DB: the message is there, and answered
+    H2-->>C: the stored answer, no second model request
 ```
 
-1. **Keep-alive scope:** `ask` wraps the turn in `ctx.stoppable(...)`, sending heartbeats to Restate while the model request is in flight so Restate does not mistake a slow LLM response for a dead process.
-2. **Idempotent turn identity:** By default, `ask` uses `ctx.request.id` as the submission's `requestId`. If Node crashes after the model reply commits to `ctx.db` but before the HTTP response reaches the client, Restate retries the invocation; attempt 2 finds the settled submission and returns the stored answer without billing the provider twice.
-3. **Observability spans:** `ask` attaches a telemetry bridge (`spans(ctx, signal)`) that reports every `model <provider>/<model>` request and `tool <name>` invocation to Restate's UI waterfall alongside database commits and RPCs.
-4. **Infinite restart tolerance:** `ask` overrides pi's internal `restartLimit` to `Infinity` because Restate process restarts, suspensions, and deployment rollovers all look like Harness restarts.
+- `ask` names the message by the invocation id, the same on every attempt. A retry finds it, and resumes the turn
+  from what was stored instead of starting another.
+- It keeps the attempt alive while the model answers, and a cancellation stops the request in flight
+  ([long work](../sessions/long-work.md)).
+- Each model request is a span in Restate's UI, on the invocation's page.
 
-## 5. Passing client-generated message IDs
+A client that may send the same message twice, as two invocations, gives it an id of its own:
+[turns](../agents/turns.md#what-a-turn-is) and [clients](../applications/clients.md) show how.
 
-Using `ctx.request.id` deduplicates **retries of one Restate invocation**. If a browser or mobile client can retry a failed HTTP submission and accidentally create a _second_ Restate invocation for the same user message, combine two mechanisms:
+## Next
 
-- Send an HTTP `idempotency-key` header to Restate ingress (deduplicates at the Restate layer), and
-- Pass a stable application `requestId` into `ask(ctx, options, body.message, { requestId: body.messageId })` (deduplicates inside the framework's conversation store even beyond Restate's ingress retention window).
-
-See [Turns and recovery](../gitbook/agents/turns.md#one-request-id-one-turn) and [Clients and progress views](../applications/clients.md) for the full end-to-end client submission pattern.
-
-[pi setup and configuration](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/docs/agents/pi.md) · [Adapter source](https://github.com/restatedev/sdk-sessions/blob/760574673a7f575e20eb14ac173c7667672c35b5/packages/agents/src/pi/index.ts)
+- [The agents chapter](../agents/README.md): conversations, turns, tools and limits.
+- [pi](../integrations/pi.md): tools, history, the request id, and what goes wrong.

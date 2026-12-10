@@ -83,8 +83,6 @@ const teller = restate.sessionObject({
 await restate.serve(teller);
 ```
 
-Download the complete standalone example: [opencode-teller.ts](../examples/opencode-teller.ts).
-
 ## Exported API surface
 
 | Export                                    | Signature / Purpose                                                                                                                                                                              |
